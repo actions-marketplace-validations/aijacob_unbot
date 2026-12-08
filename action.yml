@@ -1,5 +1,5 @@
 name: "unbot AI writing lint"
-description: "Flag the tells of AI-generated writing in Markdown, HTML and text. Annotates PR lines, writes a score to the job summary, fails below your bar."
+description: "Flag AI-writing tells in Markdown, HTML and text. Annotates PR lines, scores 0 to 100, fails below your bar."
 author: "Athul Iyju Jacob"
 branding:
   icon: "edit-3"
