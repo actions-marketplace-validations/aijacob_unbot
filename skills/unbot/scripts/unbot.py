@@ -1324,6 +1324,8 @@ def cmd_fix(args):
                 else:
                     sys.stdout.write(color("2", ln.rstrip("\n")) + "\n")
         if args.write:
+            if "\r\n" in text:
+                new = new.replace("\n", "\r\n")
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write(new)
     if not total:

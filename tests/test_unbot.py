@@ -240,6 +240,18 @@ class TestFix(unittest.TestCase):
         once = self.fix(fixture("ai-post.md"))
         self.assertEqual(self.fix(once), once)
 
+    def test_cli_write_keeps_crlf(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "win.md")
+            with open(p, "w", encoding="utf-8", newline="") as fh:
+                fh.write("In conclusion, ship it.\r\n\r\nDone.\r\n")
+            run_cli("fix", p, "--write")
+            with open(p, "rb") as fh:
+                self.assertEqual(fh.read(), b"Ship it.\r\n\r\nDone.\r\n")
+        finally:
+            shutil.rmtree(tmp)
+
     def test_cli_write(self):
         tmp = tempfile.mkdtemp()
         try:
