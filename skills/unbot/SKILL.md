@@ -77,7 +77,7 @@ The block sits between `unbot:start` and `unbot:end` markers and updates in plac
 Add the GitHub Action to a workflow. It writes the report to the job summary, annotates the lines in the PR and fails below the threshold:
 
 ```yaml
-- uses: aijacob/unbot@v1
+- uses: aijacob/unbot@v1.0.0.0.0
   with:
     paths: "README.md docs/"
     fail-under: 80

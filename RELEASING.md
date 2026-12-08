@@ -6,5 +6,5 @@
    - macOS/Linux: `cd skills && zip -r ../unbot.skill unbot -x "*/__pycache__/*" && cd ..`
    - Windows PowerShell: `Compress-Archive -Path skills\unbot -DestinationPath unbot.zip; Rename-Item unbot.zip unbot.skill`
 4. Push `main` and wait for CI to pass.
-5. Draft a GitHub release, create the `vX.Y.Z` tag on `main`, attach `unbot.skill`, and tick "Publish this Action to the GitHub Marketplace".
-6. Move the `v1` tag to the new release so `aijacob/unbot@v1` users get it: `git tag -f v1 vX.Y.Z && git push -f origin v1`.
+5. Draft a GitHub release, create the new `vX.Y.Z` tag on `main` from the release form, attach `unbot.skill`, and tick "Publish this Action to the GitHub Marketplace".
+6. Update the `uses: aijacob/unbot@vX.Y.Z` examples in the README and SKILL.md.

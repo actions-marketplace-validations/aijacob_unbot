@@ -116,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: aijacob/unbot@v1
+      - uses: aijacob/unbot@v1.0.0.0.0
         with:
           paths: "README.md docs/"
           fail-under: 80
