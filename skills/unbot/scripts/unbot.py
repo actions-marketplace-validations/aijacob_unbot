@@ -1,0 +1,1485 @@
+#!/usr/bin/env python3
+"""unbot: find and fix the tells of AI-generated writing.
+
+One file, Python 3.10+, standard library only. Markdown, MDX, HTML and plain
+text. Code blocks, inline code, URLs and front matter are never touched.
+
+    python3 unbot.py audit README.md docs/
+    python3 unbot.py fix docs/ --write
+    python3 unbot.py guard --write AGENTS.md
+    python3 unbot.py badge README.md
+
+https://github.com/aijacob/unbot  (MIT, Athul Iyju Jacob)
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import difflib
+import fnmatch
+import html as htmllib
+import json
+import math
+import os
+import re
+import statistics
+import sys
+
+VERSION = "1.0.0"
+HOMEPAGE = "https://github.com/aijacob/unbot"
+
+DEFAULT_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".html", ".htm")
+DEFAULT_EXCLUDE_DIRS = {
+    ".git", "node_modules", "vendor", ".venv", "venv", "env", "__pycache__",
+    "site-packages", ".next", ".nuxt", ".svelte-kit", "coverage", ".cache",
+    ".tox", ".mypy_cache", ".pytest_cache", "bower_components",
+}
+CONFIG_NAMES = (".unbot.json", "unbot.json")
+
+SEV_WEIGHT = {"high": 8, "medium": 3, "low": 1}
+SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
+# Document-level rules fire once per file; their weight is added directly to
+# the per-1,000-word density instead of being divided by length.
+DOC_WEIGHT = {"high": 12, "medium": 6, "low": 3}
+SCORE_SCALE = 50.0  # score = 100 * exp(-density / SCORE_SCALE)
+GATE_CAP = 49
+
+CATEGORIES = {
+    "RES": "Assistant residue",
+    "PHR": "Stock phrases",
+    "VOC": "Vocabulary",
+    "PUN": "Punctuation & format",
+    "STR": "Structure & rhythm",
+    "HYP": "Hype & vagueness",
+}
+
+# id: (category, severity, scope, title, fix, gate, fixable)
+RULES = {
+    "RES001": ("RES", "high", "hit", "Chatbot boilerplate left in the text",
+               "Delete it. Phrases like \"I hope this helps\" or \"As an AI\" are conversation, not content.", True, False),
+    "RES002": ("RES", "high", "hit", "Chat citation or tracking artifacts",
+               "Remove utm_source=chatgpt.com and citation tokens like oaicite or turn0search. `unbot fix` does this.", True, True),
+    "RES003": ("RES", "high", "hit", "Unfilled template placeholder",
+               "Replace [Your Name], [Insert X] and similar with the real value or cut the sentence.", True, False),
+    "RES004": ("RES", "medium", "hit", "Announces what the text will do",
+               "Cut \"In this article, we will explore\". Start with the first real point.", False, False),
+    "PHR001": ("PHR", "medium", "hit", "\"Not X, but Y\" contrast template",
+               "State Y directly. If the contrast matters, give the evidence that X is wrong.", False, False),
+    "PHR002": ("PHR", "medium", "hit", "Throat-clearing before the point",
+               "Delete the lead-in and start with the fact. `unbot fix` handles sentence-initial cases.", False, True),
+    "PHR003": ("PHR", "medium", "hit", "Stock opener",
+               "Open with a specific claim, number, or scene from your own material.", False, False),
+    "PHR004": ("PHR", "medium", "hit", "Stock closer or summary tag",
+               "End on the last useful sentence. Drop \"In conclusion\" and future-is-bright lines.", False, True),
+    "PHR005": ("PHR", "medium", "hit", "Engagement-bait line",
+               "Remove \"Let that sink in\", \"Here's the thing\" and the like. Let the point carry itself.", False, False),
+    "PHR006": ("PHR", "low", "hit", "Dead metaphor or filler idiom",
+               "Say what actually happens: \"cuts load time by 40%\" beats \"plays a pivotal role\".", False, False),
+    "PHR007": ("PHR", "medium", "hit", "Participial tail that editorialises",
+               "End the sentence at the fact. If the significance matters, prove it in its own sentence.", False, False),
+    "PHR008": ("PHR", "medium", "hit", "Staccato negation (\"No X. No Y. Just Z.\")",
+               "Write one plain sentence that says what it is.", False, False),
+    "PHR009": ("PHR", "low", "hit", "Fake-suspense question and reveal",
+               "Fold the answer into a statement: \"The result was a 40% lift.\"", False, False),
+    "VOC001": ("VOC", "medium", "hit", "Signature AI vocabulary",
+               "Use the plain word: explore, rich mix, proof, field, start, details, many.", False, False),
+    "VOC002": ("VOC", "low", "hit", "Corporate buzzword",
+               "Name the concrete action or result instead of leverage, robust, seamless, unlock.", False, False),
+    "VOC003": ("VOC", "low", "hit", "Formal transition as a sentence opener",
+               "Drop Moreover/Furthermore/Additionally. If the link is real, \"Also\" or \"But\" will do.", False, False),
+    "VOC004": ("VOC", "low", "hit", "Empty intensifier",
+               "Delete truly, incredibly, remarkably. Show the size with a number.", False, False),
+    "VOC005": ("VOC", "low", "hit", "Wordy phrase with a short equivalent",
+               "Use the short form: to, because, use, now, many, before, if, can. `unbot fix` does this.", False, True),
+    "PUN001": ("PUN", "low", "hit", "Em dash",
+               "Use a comma, a colon, parentheses or two sentences. `unbot fix` picks one by context.", False, True),
+    "PUN002": ("PUN", "medium", "doc", "Em dash habit",
+               "More than 5 dashes per 1,000 words reads as generated. Rewrite most of them.", False, False),
+    "PUN003": ("PUN", "medium", "doc", "Bold-label bullet lists",
+               "Most list items open with a bold label and a colon. Write some as sentences or use a table.", False, False),
+    "PUN004": ("PUN", "low", "hit", "Emoji used as a bullet or heading ornament",
+               "Remove decorative emoji from headings and list markers.", False, False),
+    "PUN005": ("PUN", "low", "doc", "Bold overload",
+               "Bold one thing per section at most. If everything is bold, nothing is.", False, False),
+    "PUN006": ("PUN", "low", "doc", "Title Case Headings Everywhere",
+               "Use sentence case for headings unless your style guide says otherwise.", False, False),
+    "PUN007": ("PUN", "low", "doc", "Exclamation overload",
+               "Keep exclamation marks for real surprise. One per piece is plenty.", False, False),
+    "STR001": ("STR", "medium", "doc", "Rule-of-three habit",
+               "Lists of exactly three keep recurring. Give the real count, or keep only the strongest item.", False, False),
+    "STR002": ("STR", "medium", "doc", "Monotone sentence length",
+               "Sentences are all about the same length. Mix short ones with long ones.", False, False),
+    "STR003": ("STR", "low", "doc", "Uniform paragraph length",
+               "Every paragraph is about the same size. Let length follow the content.", False, False),
+    "STR004": ("STR", "low", "doc", "Hedge stacking",
+               "Too many may/might/could/potentially. Commit where you know, cite where you don't.", False, False),
+    "STR005": ("STR", "low", "doc", "Heading overload",
+               "A heading every few lines fragments the text. Merge thin sections.", False, False),
+    "STR006": ("STR", "medium", "doc", "Transition-word scaffolding",
+               "Many sentences open with formal transitions. Most can simply be deleted.", False, False),
+    "HYP001": ("HYP", "low", "hit", "Hype adjective",
+               "Replace with the measurable claim: unparalleled, world-class and effortless prove nothing.", False, False),
+    "HYP002": ("HYP", "low", "hit", "Unsourced appeal to authority",
+               "Name the study or expert and link it, or cut the claim.", False, False),
+    "HYP003": ("HYP", "low", "hit", "Vague superlative",
+               "\"One of the leading\" says nothing. Give the rank, the number, or the customer.", False, False),
+}
+
+AP = "['\u2019]"  # straight or curly apostrophe
+
+
+def _rx(pattern, flags=re.I):
+    return re.compile(pattern, flags)
+
+
+HIT_PATTERNS = {
+    "RES001": [_rx(
+        r"\bas an ai(?: language model| assistant| model)?\b|\bi hope (?:this|that) (?:helps|was helpful|answers)"
+        r"|\bi" + AP + r"d be (?:happy|glad|delighted) to help|\blet me know if you(?:" + AP + r"d like| want| need| have any)"
+        r"|\bfeel free to (?:ask|let me know)|\bgreat question\b|(?:^|[.!?]\s+)(?:certainly|absolutely|of course)!"
+        r"|\bsure!? here(?:" + AP + r"s| is)\b|\bhere(?:" + AP + r"s| is) (?:a|an|the|your) (?:revised|improved|updated|polished|rewritten|refined|reworded)\b"
+        r"|\bas of my (?:last )?(?:knowledge )?(?:cutoff|cut-off|training|update)\b|\bmy knowledge cut-?off\b"
+        r"|\bi (?:cannot|can" + AP + r"t|am unable to) (?:browse|access real-time)")],
+    "RES004": [_rx(
+        r"\bin this (?:article|blog post|post|guide|piece|essay|tutorial),? (?:we|i)(?:" + AP + r"ll| will| are going to) "
+        r"(?:explore|discuss|dive|delve|look|cover|walk|examine|break down)"
+        r"|\bthis (?:article|guide|post|blog post|piece) (?:explores|delves|dives|will explore|will discuss|aims to)\b"
+        r"|\blet" + AP + r"s explore (?:the )?(?:key|various|different|some)\b")],
+    "PHR001": [
+        _rx(r"\b(?:it|this|that)(?:" + AP + r"s| is) not (?:just |only |merely |simply )?(?:about )?[^.;!?\n]{1,70}?[,;\u2014\u2013]\s*(?:it|this|that)(?:" + AP + r"s| is)\b"),
+        _rx(r"\b(?:it|this|that)(?:" + AP + r"s| is) not (?:just |only |merely )?[^.!?\n]{1,60}\.\s+(?:it|this|that)(?:" + AP + r"s| is) "),
+        _rx(r"\b(?:isn|aren|wasn)" + AP + r"t (?:just|only|merely|simply) "),
+        _rx(r"\bmore than (?:just |merely )?[^.;!?\n]{1,60}?[,;\u2014\u2013]\s*(?:it|this|that|they)(?:" + AP + r"s|" + AP + r"re| is| are)\b"),
+        _rx(r"\bnot (?:just|only|merely) (?:a |an |the |about )?[^.;!?\n]{1,60}?\bbut (?:also )?"),
+    ],
+    "PHR002": [_rx(
+        r"\b(?:it" + AP + r"s|it is) (?:important|crucial|essential|worth|vital|key) (?:to note|noting|to remember|to mention|mentioning|to highlight|highlighting|to understand|to recognize|to recognise|pointing out)(?: that)?,?\s*"
+        r"|\bit should be noted(?: that)?,?\s*|\bneedless to say,?\s*|\bit goes without saying(?: that)?,?\s*"
+        r"|\binterestingly(?: enough)?,\s*|\bit" + AP + r"s no secret that\s*|\bit" + AP + r"s (?:clear|evident) that\s*")],
+    "PHR003": [_rx(
+        r"\bin today" + AP + r"s (?:(?:fast-paced|fast-moving|digital|ever-changing|modern|competitive|rapidly evolving|hyper-connected|data-driven|interconnected|digital-first|connected|busy|AI-driven),? ){0,2}(?:world|age|era|landscape|economy|market|society|business environment)\b"
+        r"|\bin the (?:ever-evolving|fast-paced|rapidly evolving|ever-changing|dynamic|ever-expanding) (?:world|landscape|realm|field|space) of\b"
+        r"|\bin an (?:era|age|world) (?:of|where|when)\b|\bimagine a world\b|\bpicture this\b|\bhave you ever wondered\b"
+        r"|\blook no further\b|\blet" + AP + r"s (?:dive|delve|jump|deep dive|unpack)(?: right)?(?: in| into| deeper)?\b"
+        r"|\bwithout further ado\b|\bbuckle up\b|\bwelcome to the (?:world|future) of\b"
+        r"|\bwhether you" + AP + r"re an? [^,.;:\n]{1,40} or an? ")],
+    "PHR004": [_rx(
+        r"\b(?:in conclusion|in summary|to sum (?:it )?up|to summarize|to summarise|all in all|at the end of the day|the bottom line is"
+        r"|only time will tell|the possibilities are endless|the sky" + AP + r"s the limit|ahead of the curve"
+        r"|the future is (?:bright|here|now)|embrace the future|happy (?:coding|writing|reading|building|learning)!)")],
+    "PHR005": [_rx(
+        r"\blet that sink in\b|\bhere" + AP + r"s the (?:thing|kicker|catch|deal|truth|twist)\b|\bthe best part\?|\bread that again\b"
+        r"|\bhot take:|\bspoiler(?: alert)?:|\bno fluff\b|\btrust me[,.]|\bthis changes everything\b|\bi" + AP + r"ll say it (?:again|louder)\b"
+        r"|\bplot twist:|\b(?:and|but) here" + AP + r"s (?:why|what|how|the twist)\b|\bstop scrolling\b|\bthis is (?:huge|massive)\b")],
+    "PHR006": [_rx(
+        r"\bplays? an? (?:crucial|pivotal|vital|key|significant|critical|important|essential|integral|central) role\b"
+        r"|\bserves? as an? (?:testament|reminder|cornerstone|catalyst|beacon|foundation|powerful)\b|\bstands? as an? \w+"
+        r"|\bpav(?:e|es|ed|ing) the way\b|\ba double-edged sword\b|\btip of the iceberg\b|\bat the forefront of\b"
+        r"|\ban? (?:wide|broad|diverse|vast|rich) (?:range|array|variety|spectrum) of\b|\ba deep dive\b"
+        r"|\btake (?:it|things|your [a-z]+(?: [a-z]+)?) to the next level\b|\bunlock(?:s|ing)? (?:the|your|its) (?:full )?potential\b"
+        r"|\bharness(?:es|ing)? the power\b|\bnavigat(?:e|es|ing) the (?:complexities|challenges|landscape|world|intricacies|nuances)\b"
+        r"|\bin the realm of\b|\bwhen it comes to\b|\bshed(?:s|ding)? (?:some )?light on\b|\bstand out from the crowd\b"
+        r"|\bin the heart of\b|\bcome(?:s)? into play\b|\bat its core\b")],
+    "PHR007": [_rx(
+        r",\s+(?:highlighting|underscoring|emphasizing|emphasising|showcasing|reflecting|fostering|demonstrating|solidifying"
+        r"|reinforcing|cementing|signaling|signalling|illustrating|symbolizing|symbolising|marking a|paving the way|contributing to"
+        r"|ensuring a|ensuring that|making it a)\b[^.!?\n]{0,120}[.!?]")],
+    "PHR008": [_rx(
+        r"\b(?:no|not)\s+[^.!?\n]{1,35}\.\s+(?:no|not)\s+[^.!?\n]{1,35}\.\s+(?:just|only|simply|pure|all)\b", re.I)],
+    "VOC001": [_rx(
+        r"\bdelv(?:e|es|ed|ing)\b|\btapestr(?:y|ies)\b|\btestament to\b|\brealms?\b|\bembark(?:s|ed|ing)?\b|\bintricac(?:y|ies)\b"
+        r"|\bmultifaceted\b|\bever-evolving\b|\bbeacon\b|\bsymphony of\b|\blabyrinth(?:ine)?\b|\binterplay\b|\bunwavering\b"
+        r"|\bbustling\b|\bnestled\b|\bplethora\b|\bmyriad\b|\bcommendable\b|\btreasure trove\b|\bmeticulous(?:ly)?\b"
+        r"|\bunderscor(?:es|ed|ing)\b|\bunderscore (?:the|this|that|its|their|our|how|why|a|an)\b|\bkaleidoscope\b")],
+    "VOC002": [_rx(
+        r"\bleverag(?:e|es|ed|ing)\b|\brobust\b|\bseamless(?:ly)?\b|\bstreamlin(?:e|es|ed|ing)\b|\bempower(?:s|ed|ing|ment)?\b"
+        r"|\belevat(?:e|es|ed|ing)\b|\bunlock(?:s|ed|ing)? (?:the|your|new|growth|value|potential|insights?|opportunities|success|creativity|productivity|possibilities)\b|\bunleash(?:es|ed|ing)?\b|\bharness(?:es|ed|ing)?\b|\bfoster(?:s|ed|ing)?\b"
+        r"|\bbolster(?:s|ed|ing)?\b|\bpivotal\b|\bcrucial(?:ly)?\b|\bparamount\b|\bcomprehensive\b|\btransformative\b|\bholistic\b"
+        r"|\bsynerg(?:y|ies|istic)\b|\bcutting-edge\b|\bgame[- ]chang(?:er|ers|ing)\b|\bgroundbreaking\b|\brevolutioni[sz](?:e|es|ed|ing)\b"
+        r"|\binnovative\b|\blandscape\b|\bvibrant\b|\bshowcas(?:e|es|ed|ing)\b|\bboast(?:s|ing)?\b|\bfacilitat(?:e|es|ed|ing)\b"
+        r"|\bendeavou?rs?\b|\bcurated\b|\bactionable insights?\b")],
+    "VOC004": [_rx(
+        r"\b(?:truly|incredibly|profoundly|undeniably|remarkably|exceptionally|utterly|immensely|tremendously|unquestionably|wholeheartedly)\b")],
+    "HYP001": [_rx(
+        r"\bunparalleled\b|\bunprecedented\b|\bworld-class\b|\bbest-in-class\b|\bstate-of-the-art\b|\bnext-gen(?:eration)?\b"
+        r"|\bnext-level\b|\brevolutionary\b|\bmind-blowing\b|\bjaw-dropping\b|\bsupercharg(?:e|es|ed|ing)\b|\bskyrocket(?:s|ed|ing)?\b"
+        r"|\beffortless(?:ly)?\b|\bunmatched\b|\bunrivall?ed\b|\btop-notch\b|\bmust-have\b|\blike never before\b|\bsecond to none\b"
+        r"|\b10x (?:your|the|our)\b")],
+    "HYP002": [_rx(
+        r"\b(?:experts|studies|research|researchers|scientists|many people|some people|critics|analysts|industry leaders|data)"
+        r" (?:says?|suggests?|shows?|have shown|has shown|believe|agree|argue|claim|indicates?)\b")],
+    "HYP003": [_rx(
+        r"\bone of the (?:best|most|leading|top|biggest|largest|fastest)\b|\b(?:industry|market)-leading\b|\ba leading (?:provider|company|platform|expert)\b")],
+}
+
+TRANSITION_RX = _rx(
+    r"^(?:moreover|furthermore|additionally|notably|importantly|ultimately|indeed|overall|in essence|essentially"
+    r"|crucially|in addition|in today" + AP + r"s world)\b,?")
+EMDASH_RX = re.compile("\u2014|(?<=\\s)\u2013(?=\\s)|(?<=\\s)--(?=\\s)")
+EMOJI_RX = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\u2705\u274C\u2728]")
+PLACEHOLDER_RX = _rx(
+    r"\[(?:insert|your|add|company|client|product|name|date|link|url|author|title|brand|topic|number|placeholder|tbd|todo)"
+    r"[^\]\n]{0,40}\]")
+ARTIFACT_RX = re.compile(
+    r"[?&]utm_source=(?:chatgpt\.com|openai|chatgpt|perplexity(?:\.ai)?|copilot\.com|claude\.ai|gemini)"
+    r"|\u3010\d+(?:[:\u2020][^\u3011\n]{0,40})?\u3011|\bciteturn\d+\w*|\bturn\d+(?:search|news|view|fetch|file)\d+\b"
+    r"|:contentReference\[oaicite:\d+\](?:\{index=\d+\})?|\[oaicite:\d+\]|\[cite_start\]|\[cite:\s*\d+(?:,\s*\d+)*\]")
+HEDGE_RX = _rx(r"\b(?:may|might|could|potentially|perhaps|possibly|arguably|somewhat|seemingly|presumably|likely)\b")
+WORD_RX = re.compile(r"[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]*")
+SENT_SPLIT_RX = re.compile(r"(?<=[.!?])[\"'\u201d\u2019)\]*_]*\s+(?=[\"'\u201c\u2018(*_]*[A-Z0-9])")
+TRIAD_RX = re.compile(r"\b[\w'\u2019-]+(?: [\w'\u2019-]+){0,3}, [\w'\u2019-]+(?: [\w'\u2019-]+){0,3},? (?:and|or) [\w'\u2019-]+")
+SMALL_WORDS = {"a", "an", "the", "and", "but", "or", "nor", "for", "so", "yet", "as", "at", "by", "in", "of", "on",
+               "to", "up", "via", "vs", "with", "from", "into", "onto", "over", "per", "than", "is", "are", "be"}
+
+WORDY = [
+    (r"in order to", "to"), (r"due to the fact that", "because"), (r"utiliz(?:e|es|ed|ing)|utilis(?:e|es|ed|ing)", None),
+    (r"utilization|utilisation", "use"), (r"at this point in time", "now"), (r"a plethora of", "many"),
+    (r"a myriad of", "many"), (r"for all intents and purposes", "in practice"), (r"in the event that", "if"),
+    (r"prior to", "before"), (r"with regards? to", "about"), (r"(?:has|have) the ability to", "can"),
+    (r"(?:is|are) able to", "can"), (r"in close proximity to", "near"), (r"a large number of", "many"),
+    (r"the vast majority of", "most"),
+]
+WORDY_RX = _rx(r"\b(?:" + "|".join(p for p, _ in WORDY) + r")\b")
+UTILIZE_MAP = {"e": "use", "es": "uses", "ed": "used", "ing": "using"}
+
+GUARD_START = "<!-- unbot:start -->"
+GUARD_END = "<!-- unbot:end -->"
+GUARD_BLOCK = """<!-- unbot:start -->
+## Writing rules (unbot)
+
+Prose you write for this project (docs, READMEs, comments meant for people, commit and PR text, UI copy, posts) must not read as machine-made. Before you finish, check your text against these rules. Run `python3 unbot.py audit <files>` if it is available.
+
+- No chatbot residue: no "I hope this helps", "Certainly!", "Great question", "As an AI", "Here's a revised version".
+- No em dashes. Use a comma, a colon, parentheses or two sentences.
+- No throat-clearing: drop "It's important to note that", "It's worth mentioning", "Needless to say".
+- No stock openers or closers: no "In today's fast-paced world", "Let's dive in", "In conclusion", "The future is bright".
+- No "it's not X, it's Y" contrasts, "No X. No Y. Just Z." staccato, or "The result? ..." reveals.
+- Avoid: delve, tapestry, testament, realm, embark, intricate, multifaceted, myriad, plethora, underscore, leverage, robust, seamless, unlock, elevate, pivotal, crucial, cutting-edge, game-changer.
+- No participial tails that editorialise (", highlighting its importance", ", underscoring the need").
+- Don't default to lists of three. Give the real count.
+- Don't open sentences with Moreover, Furthermore or Additionally.
+- Vary sentence length. Short sentences are fine. So are long ones when the idea needs room.
+- Prefer numbers, names and examples over adjectives. No "world-class", "unparalleled", "effortless".
+- Headings in sentence case. No emoji bullets. Bold one thing per section at most.
+- Never add [placeholders] or tracking parameters like utm_source=chatgpt.com.
+<!-- unbot:end -->"""
+
+
+# --------------------------------------------------------------------------
+# Masking: produce a same-length copy of the text in which everything that
+# is not prose (code, URLs, markup) is blanked to spaces. Offsets therefore
+# map 1:1 to the original file, so line numbers and fixes stay exact.
+# --------------------------------------------------------------------------
+
+def _blank(s):
+    return "".join("\n" if c == "\n" else " " for c in s)
+
+
+def _mask_span(buf, start, end):
+    buf[start:end] = list(_blank("".join(buf[start:end])))
+
+
+def _mask_regex(buf, text, rx, group=0):
+    for m in rx.finditer(text):
+        _mask_span(buf, m.start(group), m.end(group))
+
+
+def mask_markdown(text):
+    buf = list(text)
+    lines = text.split("\n")
+    offsets, pos = [], 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln) + 1
+    i = 0
+    # front matter
+    if lines and lines[0].strip() in ("---", "+++"):
+        marker = lines[0].strip()
+        for j in range(1, len(lines)):
+            if lines[j].strip() == marker:
+                _mask_span(buf, 0, offsets[j] + len(lines[j]))
+                i = j + 1
+                break
+    fence = None
+    while i < len(lines):
+        ln = lines[i]
+        s = ln.lstrip()
+        if fence:
+            _mask_span(buf, offsets[i], offsets[i] + len(ln))
+            if s.startswith(fence):
+                fence = None
+        elif s.startswith("```") or s.startswith("~~~"):
+            fence = s[:3]
+            _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        elif re.match(r"^\s{0,3}\[[^\]]+\]:\s*\S", ln):  # link reference definition
+            _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        elif re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", ln):  # table separator
+            _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        elif re.match(r"^\s*(import|export)\s", ln):  # MDX
+            _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        i += 1
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"<!--.*?-->", re.S))
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"(`+)(?:(?!\1).)+?\1", re.S))
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)"))  # images
+    cur = "".join(buf)
+    for m in re.finditer(r"\[([^\]\n]+)\](\([^)\n]*\)|\[[^\]\n]*\])", cur):  # links keep their text
+        _mask_span(buf, m.start(), m.start() + 1)
+        _mask_span(buf, m.end(1), m.end())
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"<https?://[^>\s]+>|https?://[^\s)\]>\"']+|www\.[^\s)\]>\"']+"))
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"</?[A-Za-z][^<>\n]*>"))  # inline HTML/JSX tags
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"\{[^{}\n]*\}"))  # MDX expressions, attribute lists
+    for j, ln in enumerate(lines):  # table pipes
+        if ln.lstrip().startswith("|"):
+            for k, c in enumerate(ln):
+                if c == "|":
+                    buf[offsets[j] + k] = " "
+    return "".join(buf)
+
+
+BLOCK_TAGS = r"(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|h[1-6]|br|tr|td|th|table|blockquote|figure|figcaption|dd|dt|dl|hr|form|label|button)"
+
+
+def mask_html(text):
+    buf = list(text)
+    for rx in (r"<!--.*?-->", r"<script\b.*?</script\s*>", r"<style\b.*?</style\s*>", r"<pre\b.*?</pre\s*>",
+               r"<code\b.*?</code\s*>", r"<svg\b.*?</svg\s*>", r"<template\b.*?</template\s*>", r"<head\b.*?</head\s*>"):
+        cur = "".join(buf)
+        _mask_regex(buf, cur, re.compile(rx, re.S | re.I))
+    cur = "".join(buf)
+    for m in re.finditer(r"<(/?)" + BLOCK_TAGS + r"\b[^>]*>", cur, re.I):
+        n = m.end() - m.start()
+        rep = ("\n\n" + " " * (n - 2)) if n >= 2 else " " * n
+        orig_nl = text[m.start():m.end()].count("\n")
+        if orig_nl:
+            rep = _blank(text[m.start():m.end()])
+        buf[m.start():m.end()] = list(rep)
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"<[^<>]+>", re.S))
+    cur = "".join(buf)
+    for m in re.finditer(r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z]+);", cur):
+        ch = htmllib.unescape(m.group(0))
+        if len(ch) != 1:
+            ch = " "
+        if ch == "\u00a0":
+            ch = " "
+        buf[m.start():m.end()] = list(ch + "\x00" * (m.end() - m.start() - 1))
+    cur = "".join(buf)
+    _mask_regex(buf, cur, re.compile(r"https?://[^\s<>\"']+"))
+    return "".join(buf)
+
+
+def mask_text(text):
+    buf = list(text)
+    _mask_regex(buf, text, re.compile(r"https?://[^\s)\]>\"']+|www\.[^\s)\]>\"']+"))
+    return "".join(buf)
+
+
+def mask_code_only(text, kind):
+    """Mask code but keep URLs, for artifact scanning."""
+    buf = list(text)
+    if kind == "md":
+        lines, pos, fence = text.split("\n"), 0, None
+        for ln in lines:
+            s = ln.lstrip()
+            if fence or s.startswith("```") or s.startswith("~~~"):
+                _mask_span(buf, pos, pos + len(ln))
+                if fence and s.startswith(fence):
+                    fence = None
+                elif not fence:
+                    fence = s[:3]
+            pos += len(ln) + 1
+        cur = "".join(buf)
+        _mask_regex(buf, cur, re.compile(r"(`+)(?:(?!\1).)+?\1", re.S))
+    elif kind == "html":
+        for rx in (r"<script\b.*?</script\s*>", r"<pre\b.*?</pre\s*>", r"<code\b.*?</code\s*>"):
+            cur = "".join(buf)
+            _mask_regex(buf, cur, re.compile(rx, re.S | re.I))
+    return "".join(buf)
+
+
+# --------------------------------------------------------------------------
+# Documents, blocks and sentences
+# --------------------------------------------------------------------------
+
+def file_kind(path):
+    p = path.lower()
+    if p.endswith((".md", ".mdx", ".markdown")):
+        return "md"
+    if p.endswith((".html", ".htm")):
+        return "html"
+    return "txt"
+
+
+class Doc:
+    def __init__(self, path, text, kind=None):
+        self.path = path
+        self.text = text.replace("\r\n", "\n").replace("\r", "\n")
+        self.kind = kind or file_kind(path)
+        t = self.text
+        self.masked = {"md": mask_markdown, "html": mask_html}.get(self.kind, mask_text)(t)
+        self.codeless = mask_code_only(t, self.kind)
+        self.nl = [i for i, c in enumerate(t) if c == "\n"]
+        self.suppress, self.disabled_file = parse_directives(self.codeless)
+        self.blocks = build_blocks(self)
+        prose = [b for b in self.blocks if b["kind"] != "heading"]
+        self.words = sum(b["words"] for b in prose)
+        self.sentences = [s for b in prose for s in b["sentences"]]
+
+    def line_of(self, off):
+        return bisect.bisect_right(self.nl, off - 1) + 1
+
+    def col_of(self, off):
+        ln = self.line_of(off)
+        start = 0 if ln == 1 else self.nl[ln - 2] + 1
+        return off - start + 1
+
+
+def parse_directives(text):
+    """Return ({line: set(ids) or {'*'}}, disabled_file)."""
+    sup = {}
+    disabled_file = False
+    region = None
+    lines = text.split("\n")
+    rx = re.compile(r"(?:<!--|#|//)\s*unbot-(disable-file|disable-next-line|disable-line|disable|enable)\b([^>\n]*?)(?:-->|$)")
+    for idx, ln in enumerate(lines, 1):
+        for m in rx.finditer(ln):
+            kind = m.group(1)
+            ids = set(re.findall(r"[A-Z]{3}\d{3}", m.group(2))) or {"*"}
+            if kind == "disable-file":
+                disabled_file = True
+            elif kind == "disable":
+                region = ids
+            elif kind == "enable":
+                region = None
+            elif kind == "disable-next-line":
+                sup.setdefault(idx + 1, set()).update(ids)
+            elif kind == "disable-line":
+                sup.setdefault(idx, set()).update(ids)
+        if region is not None:
+            sup.setdefault(idx, set()).update(region)
+    return sup, disabled_file
+
+
+LIST_RX = re.compile(r"^(\s*)([-*+]|\d{1,3}[.)])\s+")
+
+
+def build_blocks(doc):
+    t, m = doc.text, doc.masked
+    blocks = []
+    pos = 0
+    cur = None
+
+    def close():
+        nonlocal cur
+        if cur:
+            end = cur["end"]
+            raw = m[cur["start"]:end].replace("\n", " ")
+            cur["map"] = [i for i, ch in enumerate(raw) if ch != "\x00"]
+            cur["map"].append(len(raw))
+            flat = raw.replace("\x00", "")
+            words = len(WORD_RX.findall(flat))
+            if words:
+                cur["text"] = flat
+                cur["words"] = words
+                cur["sentences"] = split_sentences(flat, cur) if cur["kind"] != "heading" else []
+                blocks.append(cur)
+        cur = None
+
+    html_heads, html_items = [], []
+    if doc.kind == "html":
+        html_heads = [(x.start(), x.end()) for x in re.finditer(r"<h[1-6]\b.*?</h[1-6]\s*>", t, re.S | re.I)]
+        html_items = [(x.start(), x.end()) for x in re.finditer(r"<li\b.*?</li\s*>", t, re.S | re.I)]
+
+    def in_ranges(off, ranges):
+        return any(a <= off < b for a, b in ranges)
+
+    for ln_raw in m.split("\n"):
+        start, end = pos, pos + len(ln_raw)
+        pos = end + 1
+        stripped = ln_raw.strip()
+        if not stripped:
+            close()
+            continue
+        orig_line = t[start:end]
+        kind = "para"
+        if doc.kind == "md":
+            if re.match(r"^\s{0,3}#{1,6}\s", orig_line):
+                kind = "heading"
+            elif LIST_RX.match(orig_line):
+                kind = "item"
+        elif doc.kind == "html":
+            first = start + (len(ln_raw) - len(ln_raw.lstrip()))
+            if in_ranges(first, html_heads):
+                kind = "heading"
+            elif in_ranges(first, html_items):
+                kind = "item"
+        if kind in ("heading", "item") or cur is None or cur["kind"] == "heading":
+            close()
+            cur = {"kind": kind, "start": start, "end": end}
+        else:
+            cur["end"] = end
+        if kind == "heading":
+            close()
+    close()
+    return blocks
+
+
+def boff(b, i):
+    """Map an index in a block's compact text to a file offset."""
+    mp = b["map"]
+    return b["start"] + mp[min(max(i, 0), len(mp) - 1)]
+
+
+def split_sentences(flat, b):
+    """Return [(file_offset, compact_index, sentence_text)]."""
+    out = []
+    idx = 0
+    for m in list(SENT_SPLIT_RX.finditer(flat)) + [None]:
+        stop = m.start() if m else len(flat)
+        seg = flat[idx:stop]
+        if seg.strip():
+            ci = idx + len(seg) - len(seg.lstrip())
+            out.append((boff(b, ci), ci, seg.strip()))
+        if m:
+            idx = m.end()
+    return out
+
+
+# --------------------------------------------------------------------------
+# Rules
+# --------------------------------------------------------------------------
+
+class Config:
+    def __init__(self, data=None):
+        data = data or {}
+        self.disable = set(x.upper() for x in data.get("disable", []))
+        self.allow_words = [w.lower() for w in data.get("allow_words", [])]
+        self.extra_words = [w for w in data.get("extra_words", [])]
+        self.exclude = list(data.get("exclude", []))
+        self.extensions = tuple(data.get("extensions", DEFAULT_EXTENSIONS))
+        self.fail_under = data.get("fail_under")
+        self.extra_rx = _rx(r"\b(?:" + "|".join(re.escape(w) for w in self.extra_words) + r")\b") if self.extra_words else None
+
+
+def load_config(path=None):
+    cands = [path] if path else [os.path.join(os.getcwd(), n) for n in CONFIG_NAMES]
+    for c in cands:
+        if c and os.path.isfile(c):
+            with open(c, encoding="utf-8") as fh:
+                return Config(json.load(fh)), c
+    if path:
+        raise SystemExit("unbot: config not found: %s" % path)
+    return Config(), None
+
+
+def excerpt(doc, start, end, raw=False, width=30):
+    """A one-line snippet around a match, taken from its own line."""
+    src = doc.text if raw else doc.masked
+    ls = src.rfind("\n", 0, start) + 1
+    le = src.find("\n", end)
+    le = len(src) if le == -1 else le
+    a = max(ls, start - width)
+    b = min(le, end + width)
+    s = src[a:b].replace("\x00", "")
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        s = re.sub(r"\s+", " ", doc.text[start:end]).strip()
+    return ("..." if a > ls else "") + s + ("..." if b < le else "")
+
+
+def audit_doc(doc, cfg):
+    findings = []
+
+    def add(rule, start, end=None, note=None):
+        if rule in cfg.disable:
+            return
+        line = doc.line_of(start)
+        sup = doc.suppress.get(line)
+        if sup and ("*" in sup or rule in sup):
+            return
+        f = {"rule": rule, "line": line, "column": doc.col_of(start), "start": start,
+             "end": end if end is not None else start + 1,
+             "match": doc.text[start:end] if end else "",
+             "excerpt": note if note else excerpt(doc, start, end if end else start + 1, raw=(rule == "RES002"))}
+        findings.append(f)
+
+    if doc.disabled_file:
+        return findings
+
+    allow = cfg.allow_words
+    prose_blocks = [b for b in doc.blocks]
+
+    # Per-hit regex rules over block text (masked, so offsets are exact).
+    for b in prose_blocks:
+        flat = b["text"]
+        for rule, rxs in HIT_PATTERNS.items():
+            seen = []
+            for rx in rxs:
+                for mt in rx.finditer(flat):
+                    s, e = boff(b, mt.start()), boff(b, mt.end())
+                    if any(s < pe and e > ps for ps, pe in seen):
+                        continue
+                    word = mt.group(0).strip().lower()
+                    if allow and any(a == word or a in word for a in allow):
+                        continue
+                    if rule == "HYP002":
+                        sent = _sentence_at(doc, s)
+                        orig = doc.text[sent[0]:sent[1]]
+                        if re.search(r"\d|https?://|\]\(|href=|\(\d{4}\)|according to [A-Z]", orig):
+                            continue
+                    if rule == "VOC002" and word == "landscape" and re.search(r"landscape (?:mode|orientation|photo|architect|design|painting)", flat[mt.start():mt.start() + 30], re.I):
+                        continue
+                    if rule == "PHR001" and rx.pattern.startswith(r"\bnot (?:just"):
+                        pass
+                    seen.append((s, e))
+                    add(rule, s, e)
+        if cfg.extra_rx:
+            for mt in cfg.extra_rx.finditer(flat):
+                add("VOC001", boff(b, mt.start()), boff(b, mt.end()))
+        # placeholders
+        for mt in PLACEHOLDER_RX.finditer(flat):
+            add("RES003", boff(b, mt.start()), boff(b, mt.end()))
+        # em dashes
+        for mt in EMDASH_RX.finditer(flat):
+            add("PUN001", boff(b, mt.start()), boff(b, mt.end()))
+        # emoji ornaments at the start of headings and list items
+        if b["kind"] in ("heading", "item"):
+            head = re.sub(r"^[\s#*+\-\d.)]+", "", doc.text[b["start"]:b["end"]])[:4]
+            if EMOJI_RX.match(head) or (b["kind"] == "heading" and EMOJI_RX.search(b["text"])):
+                add("PUN004", b["start"], b["start"] + 1)
+        # sentence-level rules
+        for (soff, ci, stext) in b["sentences"]:
+            lead = len(stext) - len(stext.lstrip("*_\"'\u201c "))
+            mt = TRANSITION_RX.match(stext[lead:])
+            if mt:
+                add("VOC003", boff(b, ci + lead), boff(b, ci + lead + mt.end()))
+        if b["kind"] != "heading":
+            _question_reveal(doc, b, add)
+
+    # Wordy phrases
+    for b in prose_blocks:
+        if b["kind"] == "heading":
+            continue
+        for mt in WORDY_RX.finditer(b["text"]):
+            add("VOC005", boff(b, mt.start()), boff(b, mt.end()))
+
+    # Artifacts scan the code-masked original (URLs included).
+    for mt in ARTIFACT_RX.finditer(doc.codeless):
+        add("RES002", mt.start(), mt.end())
+
+    _doc_rules(doc, cfg, add)
+    findings.sort(key=lambda f: (f["start"], f["rule"]))
+    return findings
+
+
+def _sentence_at(doc, off):
+    for b in doc.blocks:
+        if b["start"] <= off <= b["end"]:
+            for (s, ci, txt) in b["sentences"]:
+                e = boff(b, ci + len(txt))
+                if s <= off <= e:
+                    return (s, e)
+            return (b["start"], b["end"])
+    return (off, off + 1)
+
+
+def _question_reveal(doc, b, add):
+    flat = b["text"]
+    for mt in re.finditer(r"(?:^|(?<=[.!]\s))\s*([A-Z][^.!?\n]{1,40}\?)\s+(?=[A-Z0-9\"\u201c])", flat):
+        q = mt.group(1)
+        qs = boff(b, mt.start(1))
+        before = doc.text[max(0, qs - 2):qs]
+        if before == "**" or doc.text[qs:qs + 2] == "**":
+            continue
+        if len(WORD_RX.findall(q)) > 5:
+            continue
+        rest = flat[mt.end():]
+        if not rest.strip() or rest.lstrip().startswith(("**", "-", "*")):
+            continue
+        add("PHR009", qs, qs + len(q))
+
+
+def _cv(xs):
+    if len(xs) < 2:
+        return 1.0
+    mu = statistics.mean(xs)
+    return statistics.pstdev(xs) / mu if mu else 1.0
+
+
+def _doc_rules(doc, cfg, add):
+    words = doc.words
+    kw = max(words, 300) / 1000.0
+    prose = [b for b in doc.blocks if b["kind"] != "heading"]
+    items = [b for b in doc.blocks if b["kind"] == "item"]
+    heads = [b for b in doc.blocks if b["kind"] == "heading"]
+    paras = [b for b in doc.blocks if b["kind"] == "para"]
+    sents = doc.sentences
+    first = prose[0]["start"] if prose else 0
+
+    dashes = [mt.start() for b in prose for mt in EMDASH_RX.finditer(b["text"])]
+    if len(dashes) >= 3 and len(dashes) / kw >= 5:
+        add("PUN002", first, note="%d em dashes in %d words (%.1f per 1,000)" % (len(dashes), words, len(dashes) / kw))
+
+    if len(items) >= 3:
+        bold_lead = [b for b in items if re.match(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+(?:\*\*|__)[^*_\n]{1,60}?(?::\*\*|\*\*\s*:|:__|__\s*:|\*\*\s*[\u2014\u2013-])", doc.text[b["start"]:b["end"]])
+                     or (doc.kind == "html" and re.search(r"<li[^>]*>\s*<(?:strong|b)>[^<]{1,60}?:?\s*</(?:strong|b)>\s*:?", doc.text[max(0, b["start"] - 10):b["start"] + 120], re.I))]
+        if len(bold_lead) >= 3 and len(bold_lead) / len(items) >= 0.5:
+            add("PUN003", bold_lead[0]["start"], note="%d of %d list items open with a bold label" % (len(bold_lead), len(items)))
+
+    bold = len(re.findall(r"\*\*[^*\n]+\*\*|__[^_\n]+__|<(?:strong|b)>", doc.text)) if doc.kind != "txt" else 0
+    if bold >= 6 and words and bold / max(words, 1) * 100 > 1.5:
+        add("PUN005", first, note="%d bold spans in %d words" % (bold, words))
+
+    long_heads = [h for h in heads if len(WORD_RX.findall(h["text"])) >= 4]
+    if len(long_heads) >= 3:
+        tc = [h for h in long_heads if _is_title_case(h["text"])]
+        if len(tc) / len(long_heads) >= 0.7:
+            add("PUN006", tc[0]["start"], note="%d of %d headings in Title Case" % (len(tc), len(long_heads)))
+
+    excl = sum(b["text"].count("!") for b in prose)
+    if excl >= 3 and excl / kw > 6:
+        add("PUN007", first, note="%d exclamation marks in %d words" % (excl, words))
+
+    if len(sents) >= 8:
+        triads = [s for s, _, txt in sents if TRIAD_RX.search(txt)]
+        if len(triads) >= 4 and len(triads) / len(sents) >= 0.2:
+            add("STR001", triads[0], note="%d of %d sentences contain a list of three" % (len(triads), len(sents)))
+    long_sents = [len(WORD_RX.findall(t)) for _, _, t in sents]
+    long_sents = [n for n in long_sents if n >= 3]
+    if len(long_sents) >= 12:
+        cv = _cv(long_sents)
+        if cv < 0.38:
+            add("STR002", sents[0][0], note="sentence length varies only %.0f%% around %.0f words" % (cv * 100, statistics.mean(long_sents)))
+    pw = [b["words"] for b in paras if b["words"] >= 15]
+    if len(pw) >= 5 and _cv(pw) < 0.22:
+        add("STR003", paras[0]["start"], note="%d paragraphs, all close to %.0f words" % (len(pw), statistics.mean(pw)))
+    hedges = sum(len(HEDGE_RX.findall(b["text"])) for b in prose)
+    if hedges >= 5 and hedges / kw > 12:
+        add("STR004", first, note="%d hedges in %d words" % (hedges, words))
+    if len(heads) >= 6 and words / len(heads) < 45:
+        add("STR005", heads[0]["start"], note="%d headings for %d words" % (len(heads), words))
+    trans = [s for s, _, txt in sents if TRANSITION_RX.match(txt.lstrip("*_\"'\u201c "))]
+    if len(trans) >= 3 and len(sents) and len(trans) / len(sents) >= 0.1:
+        add("STR006", trans[0], note="%d of %d sentences open with a formal transition" % (len(trans), len(sents)))
+
+
+def _is_title_case(text):
+    ws = [w for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", text)]
+    if len(ws) < 4:
+        return False
+    body = ws[1:]
+    caps = [w for w in body if w.lower() not in SMALL_WORDS]
+    if not caps:
+        return False
+    upper = [w for w in caps if w[0].isupper() and not w.isupper()]
+    return len(upper) / len(caps) >= 0.85
+
+
+# --------------------------------------------------------------------------
+# Scoring
+# --------------------------------------------------------------------------
+
+def grade_for(score):
+    return "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 70 else "D" if score >= 60 else "F"
+
+
+VERDICT = {"A": "Reads human", "B": "Mostly human", "C": "Some bot tells",
+           "D": "Reads machine-made", "F": "Sounds like a bot"}
+
+
+def score_findings(findings, words):
+    kw = max(words, 300) / 1000.0
+    hit_pts = 0.0
+    doc_pts = 0.0
+    cats = {c: {"hits": 0, "penalty": 0.0} for c in CATEGORIES}
+    gated = False
+    for f in findings:
+        cat, sev, scope, _, _, gate, _ = RULES[f["rule"]]
+        if scope == "doc":
+            p = DOC_WEIGHT[sev]
+            doc_pts += p
+        else:
+            p = SEV_WEIGHT[sev] / kw
+            hit_pts += SEV_WEIGHT[sev]
+        cats[cat]["hits"] += 1
+        cats[cat]["penalty"] += p
+        if gate:
+            gated = True
+    density = hit_pts / kw + doc_pts
+    score = int(round(100 * math.exp(-density / SCORE_SCALE)))
+    if gated:
+        score = min(score, GATE_CAP)
+    for c in cats.values():
+        c["penalty"] = round(c["penalty"], 1)
+    return {"score": score, "grade": grade_for(score), "verdict": VERDICT[grade_for(score)],
+            "density": round(density, 1), "gated": gated, "categories": cats}
+
+
+# --------------------------------------------------------------------------
+# File discovery
+# --------------------------------------------------------------------------
+
+def discover(paths, cfg):
+    """Expand paths. `exclude` patterns apply to folder walks, never to files named explicitly."""
+    out = []
+    for p in paths:
+        if p == "-":
+            out.append(("-", True))
+            continue
+        if os.path.isfile(p):
+            out.append((p, True))
+            continue
+        if not os.path.isdir(p):
+            hits = sorted(_glob(p))
+            if not hits:
+                print("unbot: no such file or folder: %s" % p, file=sys.stderr)
+            out.extend((h, True) for h in hits if os.path.isfile(h) and h.lower().endswith(cfg.extensions))
+            continue
+        for root, dirs, files in os.walk(p):
+            dirs[:] = sorted(d for d in dirs if d not in DEFAULT_EXCLUDE_DIRS and not d.startswith("."))
+            for fn in sorted(files):
+                if fn.lower().endswith(cfg.extensions):
+                    out.append((os.path.join(root, fn), False))
+    seen, res = set(), []
+    for f, explicit in out:
+        norm = os.path.normpath(f)
+        rel = norm.replace(os.sep, "/")
+        if rel.startswith("./"):
+            rel = rel[2:]
+        if not explicit and any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(os.path.basename(rel), g) for g in cfg.exclude):
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            res.append(f)
+    return res
+
+
+def _glob(pattern):
+    import glob
+    return glob.glob(pattern, recursive=True)
+
+
+def read_file(path):
+    if path == "-":
+        return sys.stdin.read()
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+# --------------------------------------------------------------------------
+# Audit
+# --------------------------------------------------------------------------
+
+def run_audit(paths, cfg, stdin_kind="md"):
+    files = discover(paths, cfg)
+    results = []
+    all_findings = []
+    total_words = 0
+    for path in files:
+        text = read_file(path)
+        doc = Doc("<stdin>" if path == "-" else path, text, stdin_kind if path == "-" else None)
+        fs = audit_doc(doc, cfg)
+        sc = score_findings(fs, doc.words)
+        for f in fs:
+            f["path"] = doc.path
+        results.append({"path": doc.path, "words": doc.words, "score": sc["score"], "grade": sc["grade"],
+                        "gated": sc["gated"], "findings": len(fs)})
+        all_findings.extend(fs)
+        total_words += doc.words
+    summary = score_findings(all_findings, total_words)
+    summary.update({"files": len(results), "words": total_words, "findings": len(all_findings)})
+    return {"tool": "unbot", "version": VERSION, "summary": summary, "files": results, "findings": all_findings}
+
+
+def finding_public(f):
+    cat, sev, scope, title, fix, gate, fixable = RULES[f["rule"]]
+    return {"rule": f["rule"], "category": CATEGORIES[cat], "severity": sev, "scope": scope, "title": title,
+            "path": f["path"], "line": f["line"], "column": f["column"], "excerpt": f["excerpt"],
+            "fix": fix, "fixable": fixable}
+
+
+def grouped(report):
+    groups = {}
+    for f in report["findings"]:
+        groups.setdefault(f["rule"], []).append(f)
+    order = sorted(groups, key=lambda r: (0 if RULES[r][5] else 1, SEV_ORDER[RULES[r][1]], -len(groups[r]), r))
+    return [(r, groups[r]) for r in order]
+
+
+class Color:
+    def __init__(self, on):
+        self.on = on
+
+    def __call__(self, code, s):
+        return "\033[%sm%s\033[0m" % (code, s) if self.on else s
+
+
+GRADE_COLOR = {"A": "32", "B": "32", "C": "33", "D": "33", "F": "31"}
+SEV_COLOR = {"high": "31;1", "medium": "33", "low": "36"}
+
+
+def render_text(report, color, max_per_rule=3, badge=False):
+    c = color
+    s = report["summary"]
+    out = []
+    out.append(c("1", "unbot %s" % VERSION) + c("2", "  %d file%s, %s words" % (s["files"], "" if s["files"] == 1 else "s", format(s["words"], ","))))
+    out.append("")
+    g = s["grade"]
+    out.append("  Human score  " + c("1;" + GRADE_COLOR[g], "%d/100  %s" % (s["score"], g)) + "  " + c("2", s["verdict"]))
+    if s["gated"]:
+        out.append("  " + c("31", "Capped at %d: chatbot residue or artifacts found. Fix those first." % GATE_CAP))
+    out.append("")
+    out.append(c("2", "  %-22s %6s %8s" % ("Category", "Hits", "Penalty")))
+    for code, name in CATEGORIES.items():
+        cat = s["categories"][code]
+        line = "  %-22s %6d %8.1f" % (name, cat["hits"], cat["penalty"])
+        out.append(line if cat["hits"] else c("2", line))
+    if len(report["files"]) > 1:
+        out.append("")
+        out.append(c("2", "  %-44s %7s %6s" % ("File", "Words", "Score")))
+        for fr in sorted(report["files"], key=lambda x: x["score"])[:15]:
+            p = fr["path"] if len(fr["path"]) <= 44 else "..." + fr["path"][-41:]
+            out.append("  %-44s %7s %4d %s" % (p, format(fr["words"], ","), fr["score"], c(GRADE_COLOR[fr["grade"]], fr["grade"])))
+        if len(report["files"]) > 15:
+            out.append(c("2", "  ...and %d more" % (len(report["files"]) - 15)))
+    groups = grouped(report)
+    if groups:
+        out.append("")
+    for rule, fs in groups:
+        cat, sev, scope, title, fix, gate, fixable = RULES[rule]
+        tag = c(SEV_COLOR[sev], "%-6s" % sev.upper())
+        n = len(fs)
+        out.append("  %s %s %s %s" % (tag, c("1", rule), title, c("2", "(%d hit%s)" % (n, "" if n == 1 else "s") if scope == "hit" else "")))
+        for f in fs[:max_per_rule]:
+            loc = "%s:%d" % (f["path"], f["line"])
+            out.append("         " + c("2", loc) + "  " + f["excerpt"])
+        if n > max_per_rule:
+            out.append("         " + c("2", "...%d more" % (n - max_per_rule)))
+        out.append("         " + c("32", "Fix: ") + fix)
+    if not groups:
+        out.append("")
+        out.append("  " + c("32", "No tells found. This reads like a person wrote it."))
+    fixable = sum(1 for f in report["findings"] if RULES[f["rule"]][6])
+    if fixable:
+        out.append("")
+        out.append(c("2", "  %d finding%s can be fixed automatically: unbot fix <paths> --write" % (fixable, "" if fixable == 1 else "s")))
+    if badge:
+        out.append("")
+        out.append("  " + badge_markdown(s))
+    return "\n".join(out) + "\n"
+
+
+def render_md(report, max_per_rule=5):
+    s = report["summary"]
+    out = ["## unbot: %d/100 (%s) %s" % (s["score"], s["grade"], s["verdict"]), ""]
+    out.append("%d file%s, %s words, %d finding%s." % (s["files"], "" if s["files"] == 1 else "s", format(s["words"], ","),
+                                                      s["findings"], "" if s["findings"] == 1 else "s"))
+    if s["gated"]:
+        out.append("")
+        out.append("> **Capped at %d.** Chatbot residue, citation artifacts or placeholders were found. Fix those first." % GATE_CAP)
+    out += ["", "| Category | Hits | Penalty |", "|---|---:|---:|"]
+    for code, name in CATEGORIES.items():
+        cat = s["categories"][code]
+        out.append("| %s | %d | %.1f |" % (name.replace("&", "and"), cat["hits"], cat["penalty"]))
+    if len(report["files"]) > 1:
+        out += ["", "| File | Words | Score |", "|---|---:|---:|"]
+        for fr in sorted(report["files"], key=lambda x: x["score"]):
+            out.append("| `%s` | %s | %d %s |" % (fr["path"], format(fr["words"], ","), fr["score"], fr["grade"]))
+    groups = grouped(report)
+    if groups:
+        out += ["", "### Findings", ""]
+    for rule, fs in groups:
+        cat, sev, scope, title, fix, gate, fixable = RULES[rule]
+        out.append("**%s** `%s` %s%s" % (sev.upper(), rule, title, " (%d hits)" % len(fs) if scope == "hit" and len(fs) > 1 else ""))
+        out.append("")
+        for f in fs[:max_per_rule]:
+            out.append("- `%s:%d` %s" % (f["path"], f["line"], f["excerpt"].replace("|", "\\|")))
+        if len(fs) > max_per_rule:
+            out.append("- ...%d more" % (len(fs) - max_per_rule))
+        out.append("")
+        out.append("Fix: %s%s" % (fix, " *(auto-fixable)*" if fixable else ""))
+        out.append("")
+    out.append("<sub>Generated by [unbot](%s) %s</sub>" % (HOMEPAGE, VERSION))
+    return "\n".join(out) + "\n"
+
+
+def render_json(report):
+    r = dict(report)
+    r["findings"] = [finding_public(f) for f in report["findings"]]
+    return json.dumps(r, indent=2, ensure_ascii=False) + "\n"
+
+
+def render_sarif(report):
+    rules = []
+    for rid, (cat, sev, scope, title, fix, gate, fixable) in RULES.items():
+        rules.append({"id": rid, "name": rid, "shortDescription": {"text": title},
+                      "fullDescription": {"text": fix}, "helpUri": HOMEPAGE + "/blob/main/skills/unbot/references/rules.md#" + rid.lower(),
+                      "defaultConfiguration": {"level": "error" if sev == "high" else "warning" if sev == "medium" else "note"},
+                      "properties": {"category": CATEGORIES[cat]}})
+    results = []
+    for f in report["findings"]:
+        cat, sev, scope, title, fix, gate, fixable = RULES[f["rule"]]
+        results.append({"ruleId": f["rule"], "level": "error" if sev == "high" else "warning" if sev == "medium" else "note",
+                        "message": {"text": "%s. %s" % (title, fix)},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": f["path"].replace(os.sep, "/").lstrip("./")},
+                                                            "region": {"startLine": f["line"], "startColumn": f["column"]}}}]})
+    sarif = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+             "runs": [{"tool": {"driver": {"name": "unbot", "version": VERSION, "informationUri": HOMEPAGE, "rules": rules}},
+                       "results": results}]}
+    return json.dumps(sarif, indent=2, ensure_ascii=False) + "\n"
+
+
+def render_github(report, limit=50):
+    out = []
+    ranked = sorted(report["findings"], key=lambda f: (SEV_ORDER[RULES[f["rule"]][1]], f["path"], f["line"]))
+    for f in ranked[:limit]:
+        cat, sev, scope, title, fix, gate, fixable = RULES[f["rule"]]
+        level = "error" if sev == "high" else "warning" if sev == "medium" else "notice"
+        msg = ("%s. %s" % (title, fix)).replace("%", "%25").replace("\n", "%0A")
+        out.append("::%s file=%s,line=%d,col=%d,title=unbot %s::%s" % (level, f["path"], f["line"], f["column"], f["rule"], msg))
+    s = report["summary"]
+    out.append("unbot score: %d/100 (%s) %s, %d findings" % (s["score"], s["grade"], s["verdict"], s["findings"]))
+    return "\n".join(out) + "\n"
+
+
+BADGE_COLORS = {"A": "2ea44f", "B": "6cc644", "C": "dbab09", "D": "e36209", "F": "cb2431"}
+
+
+def badge_markdown(summary):
+    label = "%s %d/100" % (summary["grade"], summary["score"])
+    url = "https://img.shields.io/badge/unbot-%s-%s?style=flat-square" % (label.replace(" ", "%20").replace("/", "%2F"), BADGE_COLORS[summary["grade"]])
+    return "[![unbot %s](%s)](%s)" % (label, url, HOMEPAGE)
+
+
+# --------------------------------------------------------------------------
+# Fix
+# --------------------------------------------------------------------------
+
+def _case_like(src, rep):
+    if src[:1].isupper():
+        return rep[:1].upper() + rep[1:]
+    return rep
+
+
+def _sentence_start(doc, off):
+    """True when off begins a sentence (after block start or . ! ? and whitespace)."""
+    for b in doc.blocks:
+        if b["start"] <= off <= b["end"]:
+            before = doc.masked[b["start"]:off]
+            stripped = before.rstrip()
+            if not stripped.strip(" -*+#>0123456789.)"):
+                return True
+            return stripped.endswith((".", "!", "?", ":"))
+    return False
+
+
+def _cap_next(text, pos):
+    j = pos
+    while j < len(text) and text[j] in " *_\"'\u201c(":
+        j += 1
+    if j < len(text) and text[j].islower():
+        return j
+    return None
+
+
+def plan_fixes(doc, cfg, only=None):
+    """Return a list of (start, end, replacement, rule)."""
+    edits = []
+    if doc.disabled_file:
+        return edits
+    t, m = doc.text, doc.masked
+
+    def allowed(rule, off):
+        if rule in cfg.disable or (only and rule not in only):
+            return False
+        sup = doc.suppress.get(doc.line_of(off))
+        return not (sup and ("*" in sup or rule in sup))
+
+    def clean(s, e):
+        return t[s:e] == m[s:e]
+
+    # RES002 artifacts
+    for mt in ARTIFACT_RX.finditer(doc.codeless):
+        s, e = mt.start(), mt.end()
+        if not allowed("RES002", s):
+            continue
+        tok = mt.group(0)
+        if tok.startswith("?utm_source"):
+            if e < len(t) and t[e] == "&":
+                edits.append((s + 1, e + 1, "", "RES002"))
+            else:
+                edits.append((s, e, "", "RES002"))
+        elif tok.startswith("&utm_source"):
+            edits.append((s, e, "", "RES002"))
+        else:
+            if s > 0 and t[s - 1] == " " and (e >= len(t) or t[e] in " .,;:\n"):
+                s -= 1
+            edits.append((s, e, "", "RES002"))
+
+    for b in doc.blocks:
+        flat = b["text"]
+        base = b["start"]
+        # PHR002 throat-clearing at sentence start
+        for mt in HIT_PATTERNS["PHR002"][0].finditer(flat):
+            s, e = boff(b, mt.start()), boff(b, mt.end())
+            if not allowed("PHR002", s) or not clean(s, e) or not _sentence_start(doc, s):
+                continue
+            nxt = e
+            if nxt < len(t) and t[nxt].islower():
+                edits.append((s, nxt + 1, t[nxt].upper(), "PHR002"))
+            else:
+                edits.append((s, e, "", "PHR002"))
+        # PHR004 sentence-initial summary tags
+        for mt in re.finditer(r"\b(?:in conclusion|in summary|to sum (?:it )?up|to summari[sz]e|all in all|at the end of the day),\s*", flat, re.I):
+            s, e = boff(b, mt.start()), boff(b, mt.end())
+            if not allowed("PHR004", s) or not clean(s, e) or not _sentence_start(doc, s):
+                continue
+            if e < len(t) and t[e].islower():
+                edits.append((s, e + 1, t[e].upper(), "PHR004"))
+            else:
+                edits.append((s, e, "", "PHR004"))
+        if b["kind"] != "heading":
+            for mt in WORDY_RX.finditer(flat):
+                s, e = boff(b, mt.start()), boff(b, mt.end())
+                if not allowed("VOC005", s) or not clean(s, e):
+                    continue
+                src = t[s:e]
+                low = src.lower()
+                rep = None
+                um = re.match(r"utili[sz](e|es|ed|ing)$", low)
+                if um:
+                    rep = UTILIZE_MAP[um.group(1)]
+                else:
+                    for pat, r in WORDY:
+                        if r and re.fullmatch(pat, low):
+                            rep = r
+                            break
+                if rep:
+                    edits.append((s, e, _case_like(src, rep), "VOC005"))
+        # PUN001 em dashes
+        _plan_dashes(doc, b, edits, allowed)
+
+    # resolve overlaps: keep earliest-starting, drop overlapping later edits
+    edits.sort(key=lambda x: (x[0], -x[1]))
+    res, last_end = [], -1
+    for ed in edits:
+        if ed[0] >= last_end:
+            res.append(ed)
+            last_end = ed[1]
+    return res
+
+
+def _plan_dashes(doc, b, edits, allowed):
+    t, m = doc.text, doc.masked
+    sents = b["sentences"] or [(b["start"], len(b["text"]) - len(b["text"].lstrip()), b["text"].strip())]
+    for (soff, ci, stext) in sents:
+        dashes = [boff(b, ci + mt.start()) for mt in EMDASH_RX.finditer(stext)]
+        if not dashes:
+            continue
+        right_end = boff(b, ci + len(stext))
+        for k, d in enumerate(dashes):
+            if not allowed("PUN001", d):
+                continue
+            # width of dash token in the original (entity in HTML, -- or a single char)
+            if t[d] == "&":
+                w = t.index(";", d) + 1 - d
+            elif t[d:d + 2] == "--":
+                w = 2
+            else:
+                w = 1
+            s, e = d, d + w
+            while s > 0 and t[s - 1] in " \t" and m[s - 1] == t[s - 1]:
+                s -= 1
+            while e < len(t) and t[e] in " \t\u00a0" and m[e] in " \t":
+                e += 1
+            left = doc.masked[soff:d]
+            right = doc.masked[d + w:right_end].replace("\x00", "")
+            lw = len(WORD_RX.findall(left))
+            rw = len(WORD_RX.findall(right))
+            prev_char = t[s - 1] if s > 0 else ""
+            nxt = t[e] if e < len(t) else ""
+            if prev_char.isdigit() and nxt.isdigit():
+                rep = "-"
+            elif len(dashes) == 2:
+                rep = ", "
+                if k == 1 and nxt in ".!?,;:":
+                    rep = ""
+            elif lw <= 4 and b["kind"] == "item":
+                rep = ": "
+            elif rw == 0:
+                rep = ""
+            elif rw <= 8 and not re.match(r"\s*(and|but|or|so|which|who|because|while|whereas|yet|then|if|when|as)\b", right, re.I):
+                rep = ": "
+            else:
+                rep = ", "
+            if s == 0 or t[s - 1] == "\n":
+                rep = rep.lstrip(",: ") if rep in (", ", ": ") else rep
+            edits.append((s, e, rep, "PUN001"))
+
+
+def apply_edits(text, edits):
+    out = text
+    for s, e, rep, _ in sorted(edits, key=lambda x: x[0], reverse=True):
+        out = out[:s] + rep + out[e:]
+    return out
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def _use_color(args):
+    if getattr(args, "no_color", False) or os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
+    if not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        os.system("")
+    return True
+
+
+def _emit(text, out):
+    if out:
+        with open(out, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
+
+
+def cmd_audit(args):
+    cfg, _ = load_config(args.config)
+    if args.disable:
+        cfg.disable |= set(x.strip().upper() for x in args.disable.split(","))
+    if args.min_severity:
+        floor = SEV_ORDER[args.min_severity]
+        cfg.disable |= {r for r, v in RULES.items() if SEV_ORDER[v[1]] > floor}
+    paths = args.paths or ["."]
+    if args.stdin:
+        paths = ["-"]
+    report = run_audit(paths, cfg, stdin_kind=args.stdin_kind)
+    if not report["files"]:
+        print("unbot: no Markdown, HTML or text files found in %s" % ", ".join(paths), file=sys.stderr)
+        return 2
+    fmt = args.format
+    if fmt == "json":
+        _emit(render_json(report), args.out)
+    elif fmt == "md":
+        _emit(render_md(report), args.out)
+    elif fmt == "sarif":
+        _emit(render_sarif(report), args.out)
+    elif fmt == "github":
+        _emit(render_github(report), args.out)
+    else:
+        _emit(render_text(report, Color(_use_color(args) and not args.out), args.max_per_rule, args.badge), args.out)
+    fail_under = args.fail_under if args.fail_under is not None else cfg.fail_under
+    if fail_under and report["summary"]["score"] < int(fail_under):
+        print("unbot: score %d is below --fail-under %d" % (report["summary"]["score"], int(fail_under)), file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_fix(args):
+    cfg, _ = load_config(args.config)
+    only = set(x.strip().upper() for x in args.rules.split(",")) if args.rules else None
+    color = Color(_use_color(args))
+    files = discover(args.paths or ["."], cfg)
+    total, changed = 0, 0
+    counts = {}
+    before_words, before_f, after_f = 0, [], []
+    for path in files:
+        if path == "-":
+            continue
+        text = read_file(path)
+        doc = Doc(path, text)
+        edits = plan_fixes(doc, cfg, only)
+        if not edits:
+            continue
+        new = apply_edits(doc.text, edits)
+        if new == doc.text:
+            continue
+        changed += 1
+        total += len(edits)
+        for ed in edits:
+            counts[ed[3]] = counts.get(ed[3], 0) + 1
+        before_f += [dict(f, path=path) for f in audit_doc(doc, cfg)]
+        nd = Doc(path, new)
+        after_f += [dict(f, path=path) for f in audit_doc(nd, cfg)]
+        before_words += doc.words
+        if not args.quiet:
+            diff = difflib.unified_diff(doc.text.splitlines(True), new.splitlines(True), "a/" + path, "b/" + path, n=0)
+            for ln in diff:
+                ln = ln if ln.endswith("\n") else ln + "\n"
+                if ln.startswith("+") and not ln.startswith("+++"):
+                    sys.stdout.write(color("32", ln.rstrip("\n")) + "\n")
+                elif ln.startswith("-") and not ln.startswith("---"):
+                    sys.stdout.write(color("31", ln.rstrip("\n")) + "\n")
+                else:
+                    sys.stdout.write(color("2", ln.rstrip("\n")) + "\n")
+        if args.write:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(new)
+    if not total:
+        print("unbot fix: nothing to fix automatically. Run `unbot audit` for the findings that need a rewrite.")
+        return 0
+    b = score_findings(before_f, before_words)["score"]
+    a = score_findings(after_f, before_words)["score"]
+    detail = ", ".join("%s x%d" % (k, v) for k, v in sorted(counts.items()))
+    verb = "Applied" if args.write else "Would apply"
+    print("\n%s %d fix%s in %d file%s (%s). Score on changed files: %d -> %d." % (
+        verb, total, "" if total == 1 else "es", changed, "" if changed == 1 else "s", detail, b, a))
+    if not args.write:
+        print("Dry run. Add --write to change the files.")
+    print("Remaining findings need judgment. Ask your agent to rewrite them with the unbot skill.")
+    return 0
+
+
+def cmd_guard(args):
+    if not args.write:
+        sys.stdout.write(GUARD_BLOCK + "\n")
+        return 0
+    path = args.write
+    existing = ""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            existing = fh.read()
+    if GUARD_START in existing and GUARD_END in existing:
+        a = existing.index(GUARD_START)
+        b = existing.index(GUARD_END) + len(GUARD_END)
+        new = existing[:a] + GUARD_BLOCK + existing[b:]
+        action = "Updated"
+    else:
+        sep = "" if not existing else ("\n" if existing.endswith("\n") else "\n\n")
+        if existing and not existing.endswith("\n\n"):
+            sep = "\n" if existing.endswith("\n") else "\n\n"
+        new = existing + sep + GUARD_BLOCK + "\n"
+        action = "Added"
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(new)
+    print("%s unbot writing rules in %s" % (action, path))
+    return 0
+
+
+def cmd_badge(args):
+    cfg, _ = load_config(args.config)
+    report = run_audit(args.paths or ["README.md"], cfg)
+    if not report["files"]:
+        print("unbot: nothing to score", file=sys.stderr)
+        return 2
+    print(badge_markdown(report["summary"]))
+    return 0
+
+
+def cmd_rules(args):
+    if args.format == "json":
+        print(json.dumps([{"id": r, "category": CATEGORIES[v[0]], "severity": v[1], "scope": v[2], "title": v[3],
+                           "fix": v[4], "gate": v[5], "fixable": v[6]} for r, v in RULES.items()], indent=2))
+        return 0
+    color = Color(_use_color(args))
+    cur = None
+    for r, v in RULES.items():
+        if v[0] != cur:
+            cur = v[0]
+            print("\n" + color("1", CATEGORIES[cur]))
+        flags = ("gate " if v[5] else "") + ("fixable" if v[6] else "")
+        print("  %s  %-6s %-4s %s %s" % (color("1", r), v[1], v[2], v[3], color("2", flags)))
+    print()
+    return 0
+
+
+def cmd_explain(args):
+    r = args.rule.upper()
+    if r not in RULES:
+        print("unbot: unknown rule %s. Run `unbot rules`." % r, file=sys.stderr)
+        return 2
+    cat, sev, scope, title, fix, gate, fixable = RULES[r]
+    print("%s  %s\n" % (r, title))
+    print("Category: %s\nSeverity: %s (%s)\nGate:     %s\nAuto-fix: %s\n" % (
+        CATEGORIES[cat], sev, "once per file" if scope == "doc" else "per hit", "yes, caps the score at %d" % GATE_CAP if gate else "no",
+        "yes" if fixable else "no"))
+    print("Fix: %s" % fix)
+    print("Docs: %s/blob/main/skills/unbot/references/rules.md#%s" % (HOMEPAGE, r.lower()))
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="unbot", description="Find and fix the tells of AI-generated writing.")
+    p.add_argument("--version", action="version", version="unbot %s" % VERSION)
+    sub = p.add_subparsers(dest="cmd")
+
+    a = sub.add_parser("audit", help="score files and list AI-writing tells")
+    a.add_argument("paths", nargs="*", help="files, folders or globs (default: .)")
+    a.add_argument("--format", choices=["text", "md", "json", "sarif", "github"], default="text")
+    a.add_argument("--out", help="write the report to a file")
+    a.add_argument("--fail-under", type=int, help="exit 1 when the score is below this")
+    a.add_argument("--config", help="path to .unbot.json")
+    a.add_argument("--disable", help="comma-separated rule IDs to skip")
+    a.add_argument("--min-severity", choices=["high", "medium", "low"], help="hide findings below this severity")
+    a.add_argument("--stdin", action="store_true", help="read text from standard input")
+    a.add_argument("--stdin-kind", choices=["md", "html", "txt"], default="md")
+    a.add_argument("--max-per-rule", type=int, default=3, help="examples shown per rule in text output")
+    a.add_argument("--badge", action="store_true", help="print a README badge after the report")
+    a.add_argument("--no-color", action="store_true")
+    a.set_defaults(func=cmd_audit)
+
+    f = sub.add_parser("fix", help="apply the safe mechanical fixes (dry run unless --write)")
+    f.add_argument("paths", nargs="*")
+    f.add_argument("--write", action="store_true", help="change the files")
+    f.add_argument("--rules", help="only these rule IDs, e.g. PUN001,RES002")
+    f.add_argument("--config")
+    f.add_argument("--quiet", action="store_true", help="no diff, summary only")
+    f.add_argument("--no-color", action="store_true")
+    f.set_defaults(func=cmd_fix)
+
+    g = sub.add_parser("guard", help="print or install writing rules for coding agents")
+    g.add_argument("--write", metavar="FILE", help="insert or update the rules block in FILE (AGENTS.md, CLAUDE.md, .cursorrules)")
+    g.set_defaults(func=cmd_guard)
+
+    bd = sub.add_parser("badge", help="print a README badge with the current score")
+    bd.add_argument("paths", nargs="*")
+    bd.add_argument("--config")
+    bd.set_defaults(func=cmd_badge)
+
+    r = sub.add_parser("rules", help="list every rule")
+    r.add_argument("--format", choices=["text", "json"], default="text")
+    r.add_argument("--no-color", action="store_true")
+    r.set_defaults(func=cmd_rules)
+
+    e = sub.add_parser("explain", help="explain one rule")
+    e.add_argument("rule")
+    e.set_defaults(func=cmd_explain)
+    return p
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] not in ("audit", "fix", "guard", "badge", "rules", "explain", "-h", "--help", "--version"):
+        argv = ["audit"] + list(argv)
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return args.func(args)
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

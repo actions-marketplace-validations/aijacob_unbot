@@ -1,0 +1,18 @@
+{
+  "name": "unbot",
+  "description": "unbot: make your writing stop sounding like a bot",
+  "owner": {
+    "name": "Athul Iyju Jacob",
+    "url": "https://athuliyjujacob.com"
+  },
+  "plugins": [
+    {
+      "name": "unbot",
+      "source": "./",
+      "description": "Detects and fixes AI-writing tells (chatbot residue, stock phrases, em dashes, buzzwords, rule-of-three rhythm) and rewrites flagged passages in the author's voice.",
+      "version": "1.0.0",
+      "category": "productivity",
+      "keywords": ["writing", "humanize", "ai-writing", "prose-lint", "unslop"]
+    }
+  ]
+}

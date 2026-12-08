@@ -1,0 +1,81 @@
+name: "unbot AI writing lint"
+description: "Flag the tells of AI-generated writing in Markdown, HTML and text. Annotates PR lines, writes a score to the job summary, fails below your bar."
+author: "Athul Iyju Jacob"
+branding:
+  icon: "edit-3"
+  color: "green"
+inputs:
+  paths:
+    description: "Space-separated files, folders or globs to check"
+    required: false
+    default: "."
+  fail-under:
+    description: "Fail when the score (0 to 100) is below this. 0 disables"
+    required: false
+    default: "80"
+  config:
+    description: "Path to an .unbot.json config file"
+    required: false
+    default: ""
+  annotations:
+    description: "Annotate findings on the changed lines (true/false)"
+    required: false
+    default: "true"
+  sarif:
+    description: "Also write unbot.sarif for upload to GitHub code scanning (true/false)"
+    required: false
+    default: "false"
+outputs:
+  score:
+    description: "unbot score, 0 to 100"
+    value: ${{ steps.unbot.outputs.score }}
+  grade:
+    description: "Letter grade A to F"
+    value: ${{ steps.unbot.outputs.grade }}
+  findings:
+    description: "Number of findings"
+    value: ${{ steps.unbot.outputs.findings }}
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+    - id: unbot
+      shell: bash
+      env:
+        UNBOT_PATHS: ${{ inputs.paths }}
+        UNBOT_FAIL_UNDER: ${{ inputs.fail-under }}
+        UNBOT_CONFIG: ${{ inputs.config }}
+        UNBOT_ANNOTATIONS: ${{ inputs.annotations }}
+        UNBOT_SARIF: ${{ inputs.sarif }}
+      run: |
+        set +e
+        SCRIPT="${{ github.action_path }}/skills/unbot/scripts/unbot.py"
+        read -r -a PATHS <<< "$UNBOT_PATHS"
+        EXTRA=()
+        if [ -n "$UNBOT_CONFIG" ]; then EXTRA+=(--config "$UNBOT_CONFIG"); fi
+        python "$SCRIPT" audit "${PATHS[@]}" "${EXTRA[@]}" --format json --out unbot-report.json
+        STATUS=$?
+        if [ "$STATUS" -eq 2 ]; then
+          echo "::warning title=unbot::No Markdown, HTML or text files found in: $UNBOT_PATHS"
+          echo "score=100" >> "$GITHUB_OUTPUT"; echo "grade=A" >> "$GITHUB_OUTPUT"; echo "findings=0" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        python "$SCRIPT" audit "${PATHS[@]}" "${EXTRA[@]}" --format md --out unbot-report.md
+        cat unbot-report.md >> "$GITHUB_STEP_SUMMARY"
+        if [ "$UNBOT_ANNOTATIONS" = "true" ]; then
+          python "$SCRIPT" audit "${PATHS[@]}" "${EXTRA[@]}" --format github
+        fi
+        if [ "$UNBOT_SARIF" = "true" ]; then
+          python "$SCRIPT" audit "${PATHS[@]}" "${EXTRA[@]}" --format sarif --out unbot.sarif
+        fi
+        read -r SCORE GRADE COUNT < <(python -c "import json;s=json.load(open('unbot-report.json'))['summary'];print(s['score'],s['grade'],s['findings'])")
+        echo "score=$SCORE" >> "$GITHUB_OUTPUT"
+        echo "grade=$GRADE" >> "$GITHUB_OUTPUT"
+        echo "findings=$COUNT" >> "$GITHUB_OUTPUT"
+        echo "unbot score: $SCORE/100 ($GRADE), $COUNT findings"
+        if [ "$UNBOT_FAIL_UNDER" -gt 0 ] && [ "$SCORE" -lt "$UNBOT_FAIL_UNDER" ]; then
+          echo "::error title=unbot::Score $SCORE is below fail-under $UNBOT_FAIL_UNDER. See the job summary for what to fix."
+          exit 1
+        fi

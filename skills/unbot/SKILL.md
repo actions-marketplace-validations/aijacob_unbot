@@ -1,0 +1,105 @@
+---
+name: unbot
+description: Find and remove the tells of AI-generated writing, then rewrite flagged passages in the author's own voice. Use when asked to humanize, de-AI, unslop or "make this sound less like ChatGPT", to check whether a README, doc, blog post, email, landing page or LinkedIn post reads as machine-written, to clean up pasted chatbot output, to add writing rules to AGENTS.md or CLAUDE.md, or to add an AI-writing lint to CI.
+license: MIT
+metadata:
+  author: Athul Iyju Jacob
+  version: 1.0.0
+  homepage: https://github.com/aijacob/unbot
+---
+
+# unbot
+
+Make writing read like a person wrote it. unbot pairs a zero-dependency detector (`scripts/unbot.py`) with an editing pass only a model can do.
+
+The detector finds the mechanical tells: chatbot residue, citation artifacts, stock phrases, signature vocabulary, dash habits, bold-label lists, rule-of-three rhythm and monotone sentence length. It scores the text from 0 to 100. You do the rest: rewrite each flagged passage so it says something specific, in the author's voice, with every fact intact.
+
+## Modes
+
+Pick the mode from the request. Default to audit when the user hands over text with no instruction, and rewrite when they ask to fix, humanize or clean it up.
+
+| Mode | When | Changes files? |
+|---|---|---|
+| audit | "check this", "does this sound like AI", a file or folder with no instruction | No |
+| rewrite | "fix it", "humanize", "unslop this post", "make it sound like me" | Yes, prose only |
+| guard | "stop my agent writing like this", "add writing rules to AGENTS.md" | Agent config file only |
+| ci | "fail the PR", "GitHub Action", "lint our docs" | Workflow file only |
+
+## Step 1: Run the detector
+
+```bash
+# Python 3.10+, no installs. On Windows use `py` instead of `python3`.
+python3 scripts/unbot.py audit <files-or-folders> --format json --out unbot.json
+python3 scripts/unbot.py audit <files-or-folders>              # human-readable
+python3 scripts/unbot.py audit --stdin < draft.txt             # pasted text
+python3 scripts/unbot.py fix <files> --write                   # safe mechanical fixes only
+python3 scripts/unbot.py explain PHR007                        # one rule in detail
+```
+
+Resolve `scripts/` relative to this SKILL.md. If the user pasted text instead of a file, write it to a temporary `.md` file (or use `--stdin`) and audit that. Never invent findings: report what the JSON says, then add your own judgment clearly labelled as yours.
+
+## Step 2: Triage
+
+1. **Gates first.** `RES001` (chatbot boilerplate), `RES002` (citation or tracking artifacts) and `RES003` (unfilled placeholders) cap the score at 49. They are always errors. Fix them before anything else.
+2. Then the medium findings in the `PHR` and `STR` categories. These are the patterns readers notice: stock openers and closers, contrast templates, editorialising tails, list-of-three rhythm, monotone sentences.
+3. Then vocabulary and punctuation. A single buzzword in a 2,000-word doc is fine. Ten in one page is the problem. Judge density, not presence.
+
+Read `references/rules.md` before explaining a rule. Rules flag patterns, not authorship: a human can trip them and a model can avoid them. Never tell the user their text "was written by AI".
+
+## Step 3: Rewrite (rewrite mode)
+
+Run `scripts/unbot.py fix <files> --write` first. It handles the mechanical cases (em dashes by context, chat artifacts, sentence-initial throat-clearing, wordy phrases) and never touches code, URLs or front matter.
+
+Then rewrite each remaining flagged passage. Follow `references/rewrite-playbook.md`. The rules that matter most:
+
+1. **Keep every fact.** Numbers, names, dates, links, claims, caveats and code stay exactly as they are. If a sentence has nothing in it but a tell, delete it.
+2. **Restructure, don't swap synonyms.** Replacing one buzzword with another leaves the template in place. Change the sentence so it states the concrete thing.
+<!-- unbot-disable-next-line PHR006 VOC002 -->
+3. **Say the specific thing.** "Plays a pivotal role in performance" becomes the actual effect, using a number from the text if there is one. If the text has no specifics, keep it plain and short. Do not invent numbers, customers or results; leave a `TODO(unbot):` note asking the author for the fact instead.
+4. **Vary the rhythm.** Mix short sentences with long ones. Break up lists of exactly three. Turn bold-label bullet lists into sentences or a table when the items are really prose.
+5. **Match the voice.** Before rewriting, read the parts of the text with no findings, or other samples the user gave. Copy their sentence length, contractions, person (I, we, you) and formality. Follow `references/voice.md`. The goal is their writing without the tells, not your style.
+6. **Leave unflagged text alone** unless it breaks because of an edit nearby.
+
+After rewriting, run the audit again. Target grade A (90+) unless the user set another bar. If a finding remains on purpose (a quoted phrase, a term of art, an em dash the author wants), suppress it in place with `<!-- unbot-disable-next-line RULE -->` and say why.
+
+## Step 4: Guard mode
+
+Install writing rules into the file the agent reads, so new text comes out clean:
+
+```bash
+python3 scripts/unbot.py guard --write AGENTS.md     # or CLAUDE.md, .cursorrules, .github/copilot-instructions.md
+```
+
+The block sits between `unbot:start` and `unbot:end` markers and updates in place on re-run. Show the user the diff.
+
+## Step 5: CI mode
+
+Add the GitHub Action to a workflow. It writes the report to the job summary, annotates the lines in the PR and fails below the threshold:
+
+```yaml
+- uses: aijacob/unbot@v1
+  with:
+    paths: "README.md docs/"
+    fail-under: 80
+```
+
+For a repo-wide policy, create `.unbot.json` (see `references/rules.md`, section "Configuration").
+
+## Step 6: Report
+
+Keep it short:
+
+```
+Score: 34/100 (F) -> 93/100 (A)
+Fixed: 3 chat artifacts, 11 em dashes, 6 stock phrases, 2 bold-label lists
+Kept on purpose: "robust" in the API section (term of art)
+Needs you: 2 TODO(unbot) notes where the draft claims results without numbers
+```
+
+Then show the diff or the rewritten text. Quote the original wording when you explain a change.
+
+## What unbot is not
+
+- **Not an AI detector.** It cannot tell who wrote a text, and you must never claim it can. It finds style patterns that make writing read as generated.
+- **Not a detector-evasion tool.** If the user wants to pass off work as their own where that breaks a rule (coursework, a publication with an AI policy), say plainly that unbot improves writing quality and is not a way around disclosure rules, then help with the editing only if it fits those rules.
+- **Not a style guide replacement.** House style wins. Disable rules that conflict with it in `.unbot.json`.

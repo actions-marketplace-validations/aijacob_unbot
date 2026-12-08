@@ -1,0 +1,3 @@
+{
+  "exclude": ["tests/fixtures/*", "*/fixtures/*", "CHANGELOG.md", "docs/examples/before.md"]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "unbot",
+  "version": "1.0.0",
+  "description": "Find and fix the tells of AI-generated writing. Scores READMEs, docs, posts and copy from 0 to 100, auto-fixes the mechanical tells, and rewrites the rest in the author's own voice.",
+  "author": {
+    "name": "Athul Iyju Jacob",
+    "url": "https://athuliyjujacob.com"
+  },
+  "homepage": "https://github.com/aijacob/unbot",
+  "repository": "https://github.com/aijacob/unbot",
+  "license": "MIT",
+  "keywords": ["writing", "humanize", "ai-writing", "ai-detection", "prose-lint", "unslop", "copywriting", "documentation", "markdown", "style"]
+}

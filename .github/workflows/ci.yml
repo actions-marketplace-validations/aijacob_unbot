@@ -1,0 +1,39 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: unbot checks its own docs
+        uses: ./
+        with:
+          paths: "README.md CONTRIBUTING.md skills/unbot/SKILL.md"
+          fail-under: "90"
+      - name: unbot catches a bot-written post
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: "tests/fixtures/ai-post.md"
+          fail-under: "50"
+          annotations: "false"
+      - name: The bad post must fail
+        if: steps.bad.outcome != 'failure'
+        run: exit 1

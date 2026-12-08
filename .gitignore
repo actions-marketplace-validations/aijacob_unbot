@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+unbot-report.*
+unbot.json
+unbot.sarif
+.DS_Store
+dist/
+*.skill
+*.zip
