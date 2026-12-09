@@ -1,7 +1,7 @@
 <!-- unbot-disable-file: this file quotes every pattern it describes -->
 # unbot rules
 
-34 rules in 6 categories. Each rule has a permanent ID. Per-hit rules add weight for every match; document rules fire once per file when a pattern dominates.
+34 rules in 6 categories. Each rule has a permanent ID. Per-hit rules add weight for every match; document rules fire once per file when a pattern dominates. The rhythm and structure rules (all `STR` rules, plus `PUN007`) only run on documents with at least 300 words of prose, because a short README with one-line sections tells you nothing about rhythm.
 
 ## How the score works
 
@@ -97,7 +97,7 @@ Fix: start with the first real point.
 
 **"Not X, but Y" contrast template.** Medium.
 
-Matches: "It's not just X, it's Y", "It's not X. It's Y.", "isn't just", "not only X but also Y", "more than just X: it's Y".
+Matches: "It's not just X, it's Y", "It's not X. It's Y.", "isn't just", "not just X but Y", "more than just X: it's Y". The ordinary English "not only X but also Y" is not flagged.
 
 Why: the most recognisable sentence shape in generated prose. It invents a position nobody held (X) to make Y sound like an insight.
 
@@ -157,7 +157,7 @@ Fix: name the mechanism or the result.
 
 **Participial tail that editorialises.** Medium.
 
-Matches: a comma followed by "highlighting", "underscoring", "emphasizing", "showcasing", "reflecting", "fostering", "demonstrating", "solidifying", "reinforcing", "cementing", "signaling", "illustrating", "symbolizing", "marking a", "paving the way", "contributing to", "ensuring a", "ensuring that", "making it a", running to the end of the sentence.
+Matches: a comma followed by "highlighting", "underscoring", "emphasizing", "showcasing", "reflecting", "fostering", "demonstrating", "solidifying", "reinforcing", "cementing", "signaling", "illustrating" or "symbolizing" with an abstract object within a few words (its importance, the need, their commitment, growth, a shift), plus "marking a new/turning/significant", "paving the way", "ensuring peace of mind", "ensuring a seamless", "making it a go-to/must/perfect" and "contributing to the broader/growing". A literal description such as ", highlighting matches with color" is not flagged.
 
 Why: models attach a significance clause to sentences that already ended. The clause asserts meaning the text never proved.
 
@@ -265,7 +265,7 @@ Fires at 3 or more dashes and 5 or more per 1,000 words.
 
 **Bold-label bullet lists.** Medium, once per file.
 
-Fires when at least 3 list items, and half of all items, open with `**Label:**` or `<strong>Label:</strong>`.
+Fires when at least 4 list items, and half of all items, open with `**Label:**` or `<strong>Label:</strong>`. Bold link labels (`**[Docs](url)**: ...`) are resource lists and are not counted.
 
 Why: the default generated list format, usually with a label that restates the sentence after it.
 
@@ -283,11 +283,11 @@ Fix: remove decorative emoji from headings and list markers. Emoji inside a sent
 
 ### PUN006
 
-**Title Case Headings Everywhere.** Low, once per file. Fires when at least 70% of headings with 4 or more words use Title Case.
+**Title Case Headings Everywhere.** Low, once per file. Fires when at least 4 headings have 4 or more words and 70% of those use Title Case.
 
 ### PUN007
 
-**Exclamation overload.** Low, once per file. Fires at 3 or more and over 6 per 1,000 words.
+**Exclamation overload.** Low, once per file. Fires at 4 or more and over 6 per 1,000 words, in documents of 300+ words.
 
 ## Structure and rhythm (STR)
 
@@ -297,13 +297,13 @@ Fix: remove decorative emoji from headings and list markers. Emoji inside a sent
 
 ### STR002
 
-**Monotone sentence length.** Medium, once per file. Fires on 12 or more sentences whose lengths vary by less than 38% (coefficient of variation).
+**Monotone sentence length.** Medium, once per file. Fires on 20 or more sentences whose lengths vary by less than 35% (coefficient of variation).
 
 Why: human writing is bursty, with short sentences beside long ones. Generated text tends to a steady 15 to 25 words.
 
 ### STR003
 
-**Uniform paragraph length.** Low, once per file. Fires on 5 or more paragraphs whose word counts vary by less than 22%.
+**Uniform paragraph length.** Low, once per file. Fires on 5 or more paragraphs of 25+ words whose word counts vary by less than 22%.
 
 ### STR004
 
@@ -311,7 +311,7 @@ Why: human writing is bursty, with short sentences beside long ones. Generated t
 
 ### STR005
 
-**Heading overload.** Low, once per file. Fires on 6 or more headings with fewer than 45 words of body per heading.
+**Heading overload.** Low, once per file. Fires on 8 or more headings with fewer than 30 words of body per heading.
 
 ### STR006
 

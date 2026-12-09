@@ -53,6 +53,8 @@ CLEAN = [
     "Run the tests before you push. They take about two minutes.",
     "The underscore character separates words in identifiers.",
     "Release the mutex unlock before the channel send.",
+    "Not only do we fix bugs here, but we also publish the roadmap.",
+    "It searches many files at once, highlighting matches with color and full Unicode support.",
 ]
 
 
@@ -156,6 +158,65 @@ class TestMasking(unittest.TestCase):
         self.assertEqual(audit_text("<!-- unbot-disable-file -->\nWe delve here.\n")[1], [])
 
 
+class TestFalsePositives(unittest.TestCase):
+    """Shapes that real, human-written READMEs use. None of these should drag a README below B."""
+
+    SHORT_README = """# tinyq
+
+A small job queue for Python.
+
+## Install
+
+Run pip install tinyq.
+
+## Usage
+
+Create a queue, then call put and get.
+
+## Configuration
+
+Set TINYQ_URL to your Redis address.
+
+## Testing
+
+Run pytest from the repo root.
+
+## Contributing
+
+Pull requests are welcome!
+
+## Support
+
+Open an issue if something breaks!
+
+## License
+
+MIT. Have fun!
+"""
+
+    def test_short_heading_heavy_readme(self):
+        doc, fs = audit_text(self.SHORT_README)
+        self.assertEqual([f["rule"] for f in fs], [])
+
+    def test_doc_rules_need_a_real_sample(self):
+        short = "\n\n".join(["The cache warms on boot and serves reads from memory."] * 6)
+        rules = rules_in(short)
+        for rule in ("STR002", "STR003", "STR005", "PUN007"):
+            self.assertNotIn(rule, rules)
+
+    def test_bold_link_resource_list(self):
+        text = "\n".join("- **[Docs %d](https://example.com/%d)**: guides and reference." % (i, i) for i in range(5))
+        self.assertNotIn("PUN003", rules_in(text))
+
+    def test_three_bold_label_items_are_not_enough(self):
+        text = "- **Speed:** fast builds.\n- **Safety:** no data races.\n- **Reach:** runs everywhere.\n"
+        self.assertNotIn("PUN003", rules_in(text))
+
+    def test_editorial_tails_with_lists_still_caught(self):
+        self.assertIn("PHR007", rules_in("Our platform scales with you, fostering collaboration, transparency, and growth."))
+        self.assertIn("PHR007", rules_in("Data is encrypted at rest, ensuring peace of mind."))
+
+
 class TestScoring(unittest.TestCase):
     def report(self, name):
         cfg = unbot.Config()
@@ -191,7 +252,7 @@ class TestScoring(unittest.TestCase):
         self.assertGreater(clean, dirty)
 
     def test_doc_rules(self):
-        para = "Short one. " + " ".join(["The build ran on the old runner and took nine minutes."] * 14)
+        para = "Short one. " + " ".join(["The build ran on the old runner and took nine minutes."] * 30)
         self.assertIn("STR002", rules_in(para))
         heads = "\n\n".join("## The Big Shiny Section Number %d\n\nA line." % i for i in range(4))
         self.assertIn("PUN006", rules_in(heads))

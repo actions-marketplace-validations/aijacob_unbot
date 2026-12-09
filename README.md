@@ -116,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: aijacob/unbot@v1.0.0
+      - uses: aijacob/unbot@v1.0.1
         with:
           paths: "README.md docs/"
           fail-under: 80
@@ -167,6 +167,23 @@ The detector finds patterns. The skill makes the model do the part a script can'
 3. Rewrite: restructure each flagged sentence around the one concrete thing it says. It keeps every number, name, link and caveat, and never invents a fact. Missing specifics become `TODO(unbot)` notes ([`rewrite-playbook.md`](skills/unbot/references/rewrite-playbook.md)).
 4. Verify: re-run the audit and report the score before and after, what changed and what was kept on purpose.
 
+## Tested on real READMEs
+
+A linter that flags good writing gets switched off, so every release is checked against well-known READMEs written by people. In 1.0.1 all sixteen score A or B. Every AI-written sample in the test suite scores F.
+
+| README | Score | README | Score |
+|---|---:|---|---:|
+| torvalds/linux | 100 A | sindresorhus/awesome | 94 A |
+| facebook/react | 100 A | nodejs/node | 93 A |
+| golang/go | 100 A | BurntSushi/ripgrep | 92 A |
+| kubernetes/kubernetes | 100 A | microsoft/vscode | 91 A |
+| jqlang/jq | 100 A | rust-lang/rust | 88 B |
+| denoland/deno | 94 A | pallets/flask | 88 B |
+| vuejs/core | 94 A | astral-sh/uv | 87 B |
+| ohmyzsh/ohmyzsh | 87 B | tiangolo/fastapi | 86 B |
+
+If unbot flags something a person wrote well, [open an issue](https://github.com/aijacob/unbot/issues/new?template=false-positive.md) with the text that tripped it.
+
 ## What unbot is not
 
 - Not an AI detector. It can't tell who wrote a text and never claims to. Humans trip these patterns too, and that's the point: the patterns read badly whoever wrote them.
@@ -176,7 +193,7 @@ The detector finds patterns. The skill makes the model do the part a script can'
 ## FAQ
 
 **Will it flag my writing even though I wrote it myself?**
-Sometimes. A low-severity hit (one em dash, one buzzword) costs almost nothing. The score only drops hard when the patterns pile up, which is what readers react to as well.
+Sometimes, but rarely by much. A low-severity hit (one em dash, one buzzword) costs almost nothing, and the rhythm rules only judge documents long enough to measure. The score drops hard only when the patterns pile up, which is what readers react to as well. See [Tested on real READMEs](#tested-on-real-readmes).
 
 **Why are em dashes on the list? Writers used them long before chatbots.**
 They did, and one em dash is just punctuation. The habit of one per paragraph is now the most cited tell. unbot weighs a single dash lightly and flags the habit separately. Disable `PUN001` if your style guide likes them.

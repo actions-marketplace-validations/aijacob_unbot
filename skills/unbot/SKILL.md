@@ -4,7 +4,7 @@ description: Find and remove the tells of AI-generated writing, then rewrite fla
 license: MIT
 metadata:
   author: Athul Iyju Jacob
-  version: 1.0.0
+  version: 1.0.1
   homepage: https://github.com/aijacob/unbot
 ---
 
@@ -77,7 +77,7 @@ The block sits between `unbot:start` and `unbot:end` markers and updates in plac
 Add the GitHub Action to a workflow. It writes the report to the job summary, annotates the lines in the PR and fails below the threshold:
 
 ```yaml
-- uses: aijacob/unbot@v1.0.0
+- uses: aijacob/unbot@v1.0.1
   with:
     paths: "README.md docs/"
     fail-under: 80

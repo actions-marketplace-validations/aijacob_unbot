@@ -1,6 +1,6 @@
 {
   "name": "unbot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Find and fix the tells of AI-generated writing. Scores READMEs, docs, posts and copy from 0 to 100, auto-fixes the mechanical tells, and rewrites the rest in the author's own voice.",
   "author": {
     "name": "Athul Iyju Jacob",

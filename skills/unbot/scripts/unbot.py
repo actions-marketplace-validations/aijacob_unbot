@@ -25,7 +25,7 @@ import re
 import statistics
 import sys
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 HOMEPAGE = "https://github.com/aijacob/unbot"
 
 DEFAULT_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".html", ".htm")
@@ -150,7 +150,7 @@ HIT_PATTERNS = {
         _rx(r"\b(?:it|this|that)(?:" + AP + r"s| is) not (?:just |only |merely )?[^.!?\n]{1,60}\.\s+(?:it|this|that)(?:" + AP + r"s| is) "),
         _rx(r"\b(?:isn|aren|wasn)" + AP + r"t (?:just|only|merely|simply) "),
         _rx(r"\bmore than (?:just |merely )?[^.;!?\n]{1,60}?[,;\u2014\u2013]\s*(?:it|this|that|they)(?:" + AP + r"s|" + AP + r"re| is| are)\b"),
-        _rx(r"\bnot (?:just|only|merely) (?:a |an |the |about )?[^.;!?\n]{1,60}?\bbut (?:also )?"),
+        _rx(r"\bnot (?:just|merely) (?:a |an |the |about )?[^.;!?\n]{1,60}?\bbut (?:also )?"),
     ],
     "PHR002": [_rx(
         r"\b(?:it" + AP + r"s|it is) (?:important|crucial|essential|worth|vital|key) (?:to note|noting|to remember|to mention|mentioning|to highlight|highlighting|to understand|to recognize|to recognise|pointing out)(?: that)?,?\s*"
@@ -181,9 +181,17 @@ HIT_PATTERNS = {
         r"|\bin the realm of\b|\bwhen it comes to\b|\bshed(?:s|ding)? (?:some )?light on\b|\bstand out from the crowd\b"
         r"|\bin the heart of\b|\bcome(?:s)? into play\b|\bat its core\b")],
     "PHR007": [_rx(
-        r",\s+(?:highlighting|underscoring|emphasizing|emphasising|showcasing|reflecting|fostering|demonstrating|solidifying"
-        r"|reinforcing|cementing|signaling|signalling|illustrating|symbolizing|symbolising|marking a|paving the way|contributing to"
-        r"|ensuring a|ensuring that|making it a)\b[^.!?\n]{0,120}[.!?]")],
+        r",\s+(?:(?:highlighting|underscoring|emphasi[sz]ing|showcasing|reflecting|fostering|demonstrating|solidifying"
+        r"|reinforcing|cementing|signall?ing|illustrating|symboli[sz]ing)\s+(?:[\w'’-]+,?\s+){0,4}?"
+        r"(?:importance|significance|need|commitment|dedication|role|value|potential|position|status|legacy|reputation"
+        r"|shift|trend|sense|culture|growth|innovation|excellence|impact|relevance|resilience|vision|mission|future"
+        r"|journey|idea|notion|belief|standing|appeal|versatility|strength|presence|influence|leadership|spirit|passion"
+        r"|priorities|focus)\b"
+        r"|marking\s+a\s+(?:new|turning|significant|major|pivotal|key|historic)\b|paving\s+the\s+way\b"
+        r"|ensuring\s+(?:peace\s+of\s+mind|(?:a\s+)?(?:seamless|smooth|hassle-free|frictionless|consistent|memorable)\b)"
+        r"|making\s+it\s+an?\s+(?:go-to|must|perfect|ideal|essential|valuable|powerful|testament|cornerstone)\b"
+        r"|contributing\s+to\s+(?:the|a|an)\s+(?:broader|growing|overall|greater|wider|vibrant|thriving)\b)"
+        r"[^.!?\n]{0,120}[.!?]")],
     "PHR008": [_rx(
         r"\b(?:no|not)\s+[^.!?\n]{1,35}\.\s+(?:no|not)\s+[^.!?\n]{1,35}\.\s+(?:just|only|simply|pure|all)\b", re.I)],
     "VOC001": [_rx(
@@ -712,8 +720,12 @@ def _cv(xs):
     return statistics.pstdev(xs) / mu if mu else 1.0
 
 
+DOC_MIN_WORDS = 300  # rhythm and structure rules need at least this much prose to mean anything
+
+
 def _doc_rules(doc, cfg, add):
     words = doc.words
+    big = words >= DOC_MIN_WORDS
     kw = max(words, 300) / 1000.0
     prose = [b for b in doc.blocks if b["kind"] != "heading"]
     items = [b for b in doc.blocks if b["kind"] == "item"]
@@ -727,9 +739,9 @@ def _doc_rules(doc, cfg, add):
         add("PUN002", first, note="%d em dashes in %d words (%.1f per 1,000)" % (len(dashes), words, len(dashes) / kw))
 
     if len(items) >= 3:
-        bold_lead = [b for b in items if re.match(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+(?:\*\*|__)[^*_\n]{1,60}?(?::\*\*|\*\*\s*:|:__|__\s*:|\*\*\s*[\u2014\u2013-])", doc.text[b["start"]:b["end"]])
+        bold_lead = [b for b in items if re.match(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+(?:\*\*|__)(?!\[)[^*_\n]{1,60}?(?::\*\*|\*\*\s*:|:__|__\s*:|\*\*\s*[\u2014\u2013-])", doc.text[b["start"]:b["end"]])
                      or (doc.kind == "html" and re.search(r"<li[^>]*>\s*<(?:strong|b)>[^<]{1,60}?:?\s*</(?:strong|b)>\s*:?", doc.text[max(0, b["start"] - 10):b["start"] + 120], re.I))]
-        if len(bold_lead) >= 3 and len(bold_lead) / len(items) >= 0.5:
+        if len(bold_lead) >= 4 and len(bold_lead) / len(items) >= 0.5:
             add("PUN003", bold_lead[0]["start"], note="%d of %d list items open with a bold label" % (len(bold_lead), len(items)))
 
     bold = len(re.findall(r"\*\*[^*\n]+\*\*|__[^_\n]+__|<(?:strong|b)>", doc.text)) if doc.kind != "txt" else 0
@@ -737,35 +749,35 @@ def _doc_rules(doc, cfg, add):
         add("PUN005", first, note="%d bold spans in %d words" % (bold, words))
 
     long_heads = [h for h in heads if len(WORD_RX.findall(h["text"])) >= 4]
-    if len(long_heads) >= 3:
+    if len(long_heads) >= 4:
         tc = [h for h in long_heads if _is_title_case(h["text"])]
         if len(tc) / len(long_heads) >= 0.7:
             add("PUN006", tc[0]["start"], note="%d of %d headings in Title Case" % (len(tc), len(long_heads)))
 
     excl = sum(b["text"].count("!") for b in prose)
-    if excl >= 3 and excl / kw > 6:
+    if big and excl >= 4 and excl / kw > 6:
         add("PUN007", first, note="%d exclamation marks in %d words" % (excl, words))
 
-    if len(sents) >= 8:
+    if big and len(sents) >= 8:
         triads = [s for s, _, txt in sents if TRIAD_RX.search(txt)]
         if len(triads) >= 4 and len(triads) / len(sents) >= 0.2:
             add("STR001", triads[0], note="%d of %d sentences contain a list of three" % (len(triads), len(sents)))
     long_sents = [len(WORD_RX.findall(t)) for _, _, t in sents]
     long_sents = [n for n in long_sents if n >= 3]
-    if len(long_sents) >= 12:
+    if big and len(long_sents) >= 20:
         cv = _cv(long_sents)
-        if cv < 0.38:
+        if cv < 0.35:
             add("STR002", sents[0][0], note="sentence length varies only %.0f%% around %.0f words" % (cv * 100, statistics.mean(long_sents)))
-    pw = [b["words"] for b in paras if b["words"] >= 15]
-    if len(pw) >= 5 and _cv(pw) < 0.22:
+    pw = [b["words"] for b in paras if b["words"] >= 25]
+    if big and len(pw) >= 5 and _cv(pw) < 0.22:
         add("STR003", paras[0]["start"], note="%d paragraphs, all close to %.0f words" % (len(pw), statistics.mean(pw)))
     hedges = sum(len(HEDGE_RX.findall(b["text"])) for b in prose)
-    if hedges >= 5 and hedges / kw > 12:
+    if big and hedges >= 5 and hedges / kw > 12:
         add("STR004", first, note="%d hedges in %d words" % (hedges, words))
-    if len(heads) >= 6 and words / len(heads) < 45:
+    if big and len(heads) >= 8 and words / len(heads) < 30:
         add("STR005", heads[0]["start"], note="%d headings for %d words" % (len(heads), words))
     trans = [s for s, _, txt in sents if TRANSITION_RX.match(txt.lstrip("*_\"'\u201c "))]
-    if len(trans) >= 3 and len(sents) and len(trans) / len(sents) >= 0.1:
+    if big and len(trans) >= 3 and len(sents) and len(trans) / len(sents) >= 0.1:
         add("STR006", trans[0], note="%d of %d sentences open with a formal transition" % (len(trans), len(sents)))
 
 

@@ -10,7 +10,7 @@
       "name": "unbot",
       "source": "./",
       "description": "Detects and fixes AI-writing tells (chatbot residue, stock phrases, em dashes, buzzwords, rule-of-three rhythm) and rewrites flagged passages in the author's voice.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "productivity",
       "keywords": ["writing", "humanize", "ai-writing", "prose-lint", "unslop"]
     }
