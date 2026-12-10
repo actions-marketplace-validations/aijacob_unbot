@@ -44,7 +44,29 @@ RULE_SAMPLES = {
     "HYP001": "Our dashboard gives you unparalleled visibility into costs.",
     "HYP002": "Experts agree that tabs beat spaces in every editor.",
     "HYP003": "We are one of the leading suppliers in the region.",
+    # added in 1.1
+    "RES005": "While specific details about her early career are limited, she likely studied in Paris.",
+    "RES006": "The table below compares the three plans by price.",
+    "RES007": "Would you like me to turn this into a slide deck?",
+    "PHR010": "Caching cuts repeat work. That's the real win.",
+    "PHR011": "The real question is whether teams can adapt.",
+    "PHR012": "Is it worth the price? Honestly? It depends on how often you use it.",
+    "PHR013": "I'm not saying documentation doesn't matter, but the agent ignores it.",
+    "PHR014": "Point it at a folder. No configuration file needed.",
+    "VOC006": "The change could potentially slow down cold starts.",
+    "VOC007": "Gallery 825 serves as the exhibition space for the school.",
+    "PUN008": "The report is high-quality and ready to send.",
+    "PUN009": "- **Performance:** Performance improved with the new index.",
+    "STR007": "She noted the door. She noted the lock on it. She filed both away.",
+    "STR008": "## Performance\n\nSpeed matters.\n\nWhen a page is slow, people leave before it loads.",
+    "HYP004": "The institute opened in 1989, a pivotal moment for regional statistics.",
+    "HYP005": "The town sits in a breathtaking valley two hours from the coast.",
+    "HYP006": "Her views have been cited in The New York Times, BBC, Financial Times, and The Hindu.",
+    "HYP007": "He was associated with the leadership of the company until 2019.",
 }
+
+# Rules that count only next to a stronger tell; their samples are checked in strict mode.
+STRICT = unbot.Config({"strict": True})
 
 CLEAN = [
     "We cut the build from nine minutes to four by caching the dependency layer.",
@@ -55,6 +77,9 @@ CLEAN = [
     "Release the mutex unlock before the channel send.",
     "Not only do we fix bugs here, but we also publish the roadmap.",
     "It searches many files at once, highlighting matches with color and full Unicode support.",
+    "The report is a high-quality summary of the quarter.",
+    "Click the arrow to open the menu. The menu lists every project.",
+    "Tables show the plans side by side; pick one and click Buy.",
 ]
 
 
@@ -90,7 +115,7 @@ class TestRules(unittest.TestCase):
     def test_each_sample_fires_its_rule(self):
         for rule, text in RULE_SAMPLES.items():
             with self.subTest(rule=rule):
-                self.assertIn(rule, rules_in(text))
+                self.assertIn(rule, {f["rule"] for f in audit_text(text, cfg=STRICT)[1]})
 
     def test_clean_sentences_fire_nothing(self):
         for text in CLEAN:
@@ -395,11 +420,218 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(len(json.loads(out)), len(unbot.RULES))
 
 
+class TestHumanizerPatterns(unittest.TestCase):
+    """Patterns from Wikipedia's "Signs of AI writing", as catalogued by blader/humanizer."""
+
+    def test_split_and_clipped_contrasts(self):
+        self.assertIn("PHR001", rules_in("This does not mean every choice is equal. It means no outside system decides."))
+        self.assertIn("PHR001", rules_in("The options come from the selected item, no guessing."))
+        self.assertNotIn("PHR001", rules_in("Pay monthly, no credit card required."))
+
+    def test_staged_candor_needs_sentence_start(self):
+        self.assertIn("PHR012", rules_in("Look, the build is slow on old laptops."))
+        self.assertEqual(rules_in("State what the thing is and move on. We look, at times, for faster ways."), set())
+
+    def test_repeated_closer_line(self):
+        text = "Caching cuts repeat work.\n\nThat helps.\n\nRetries hide outages.\n\nThat helps.\n"
+        self.assertIn("STR009", rules_in(text))
+
+    def test_repeated_rows_in_tables_are_not_closers(self):
+        text = "| Tool | Time |\n|---|---|\n| rg | 1s |\n\nText.\n\n| Tool | Time |\n|---|---|\n| ag | 2s |\n"
+        self.assertNotIn("STR009", rules_in(text))
+
+    def test_horizontal_rule_between_every_section(self):
+        text = "\n\n---\n\n".join("## Part %d\n\nSome words about part %d go here." % (i, i) for i in range(4))
+        self.assertIn("PUN010", rules_in(text))
+        self.assertNotIn("PUN010", rules_in("---\ntitle: x\n---\n\n## One\n\nText.\n\n## Two\n\nText.\n\n## Three\n\nText.\n"))
+
+    def test_curly_quotes_mixed_with_straight(self):
+        text = 'He said “ship it” and she said "wait". We delve into it.'
+        self.assertIn("PUN011", rules_in(text))
+        self.assertNotIn("PUN011", rules_in("He said “ship it” and she said “wait”."))
+
+    def test_echoed_label_ignores_name_lists(self):
+        self.assertNotIn("PUN009", rules_in("- **Marco Ippolito** <marco@example.com>\n- **Rod Vagg** <rod@example.com>\n"))
+
+    def test_names_are_not_vocabulary(self):
+        self.assertEqual(rules_in("See the Kubernetes Enhancements repo for proposals."), set())
+        self.assertIn("VOC002", rules_in("## A Robust New Engine\n\nIt is fast."))
+
+    def test_inflated_significance_alongside_word_rules(self):
+        found = rules_in("The institute opened in 1989, a pivotal moment for statistics.")
+        self.assertTrue({"HYP004", "VOC002"} <= found, found)
+
+
+class TestWeakAndQuotes(unittest.TestCase):
+    def test_lone_weak_tell_is_not_reported(self):
+        self.assertEqual(rules_in("The fix was small " + DASH + " one line in the router."), set())
+        self.assertEqual(rules_in("The report is high-quality and ready to send."), set())
+
+    def test_weak_tell_counts_next_to_a_strong_one(self):
+        found = rules_in("We delve into the fix " + DASH + " one line in the router.")
+        self.assertEqual(found, {"VOC001", "PUN001"})
+
+    def test_two_weak_tells_count_together(self):
+        self.assertEqual(rules_in("The report is high-quality and the plan is long-term."), {"PUN008"})
+
+    def test_strict_reports_everything(self):
+        cfg = unbot.Config({"strict": True})
+        _, fs = audit_text("The fix was small " + DASH + " one line.", cfg=cfg)
+        self.assertEqual([f["rule"] for f in fs], ["PUN001"])
+
+    def test_quoted_phrases_are_discussed_not_used(self):
+        self.assertEqual(rules_in('Cut "Let that sink in" and "I hope this helps" from every draft.'), set())
+        self.assertEqual(rules_in("Words like “delve” and “tapestry” give it away."), set())
+        self.assertIn("RES002", rules_in('Read "the [docs](https://a.example/?utm_source=chatgpt.com)" first.'))
+
+    def test_fix_leaves_quoted_dashes(self):
+        doc = unbot.Doc("t.md", 'He wrote "fast ' + DASH + ' and cheap" in the notes.', "md")
+        self.assertEqual(unbot.plan_fixes(doc, unbot.Config()), [])
+
+
+class TestModes(unittest.TestCase):
+    def test_informal_needs_two_different_tells(self):
+        cfg = unbot.Config({"register": "informal"})
+        _, fs = audit_text("lol this app is the worst. we delve into nothing.", cfg=cfg)
+        self.assertEqual(fs, [])
+        _, fs = audit_text("Let that sink in. We delve into nothing here.", cfg=cfg)
+        self.assertEqual({f["rule"] for f in fs}, {"PHR005", "VOC001"})
+        _, fs = audit_text("I hope this helps!", cfg=cfg)
+        self.assertEqual({f["rule"] for f in fs}, {"RES001"})
+
+    def test_sample_with_dashes_allows_dashes(self):
+        d = tempfile.mkdtemp()
+        try:
+            sample = os.path.join(d, "me.md")
+            with open(sample, "w", encoding="utf-8") as fh:
+                fh.write(("I write with dashes " + DASH + " lots of them " + DASH + " because I like asides. ") * 5)
+            cfg = unbot.Config({"strict": True})
+            unbot._apply_sample(cfg, sample)
+            self.assertTrue({"PUN001", "PUN002"} <= cfg.disable)
+            code, out, _ = run_cli("audit", "--stdin", "--strict", "--sample", sample, "--format", "json",
+                                   stdin="It was small " + DASH + " one line.")
+            self.assertEqual(json.loads(out)["findings"], [])
+        finally:
+            shutil.rmtree(d)
+
+    def test_fix_new_rules(self):
+        doc = unbot.Doc("t.md", 'The report is high-quality. He said “go” and "stop".', "md")
+        out = unbot.apply_edits(doc.text, unbot.plan_fixes(doc, unbot.Config()))
+        self.assertEqual(out, 'The report is high quality. He said "go" and "stop".')
+        doc = unbot.Doc("t.md", "A high-quality report.", "md")
+        self.assertEqual(unbot.plan_fixes(doc, unbot.Config()), [])
+
+
+class TestVerify(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def write(self, name, text):
+        path = os.path.join(self.d, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def test_example_pair_keeps_every_fact(self):
+        r = unbot.run_verify(os.path.join(ROOT, "docs", "examples", "before.md"),
+                             os.path.join(ROOT, "docs", "examples", "after.md"), unbot.Config())
+        self.assertEqual(r["facts"]["dropped"], [])
+        self.assertLess(r["before"]["score"], 10)
+        self.assertGreaterEqual(r["after"]["score"], 90)
+
+    def test_changed_number_and_new_name_fail(self):
+        b = self.write("b.md", "In today's fast-paced world, Acme cut costs by 40% for 1,200 teams.\n\nRun `acme init`.\n")
+        a = self.write("a.md", "Acme cut costs by 45% for 1,200 teams, and Stripe uses it.\n\nRun `acme init`.\n")
+        r = unbot.run_verify(b, a, unbot.Config())
+        self.assertEqual([(x["kind"], x["value"]) for x in r["facts"]["dropped"]], [("number", "40%")])
+        self.assertIn(("name", "Stripe"), [(x["kind"], x["value"]) for x in r["facts"]["added"]])
+        code, out, _ = run_cli("verify", b, a)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL", out)
+
+    def test_protected_content_and_chat_params(self):
+        b = self.write("b.md", "See the [docs](https://a.example/d?utm_source=chatgpt.com). Run `x --fast`.\n")
+        a = self.write("a.md", "See the [docs](https://a.example/d). Run `x --slow`.\n")
+        r = unbot.run_verify(b, a, unbot.Config())
+        self.assertEqual(r["facts"]["dropped"], [])
+        self.assertEqual(r["protected"], ["code blocks or inline code changed"])
+
+    def test_pass_and_json(self):
+        b = self.write("b.md", "It's worth noting that Acme ships on 3 May.\n")
+        a = self.write("a.md", "Acme ships on 3 May.\n")
+        code, out, _ = run_cli("verify", b, a, "--format", "json")
+        self.assertEqual(code, 0, out)
+        data = json.loads(out)
+        self.assertEqual(data["result"], "pass")
+        self.assertEqual(data["after"]["score"], 100)
+
+
+class TestVoice(unittest.TestCase):
+    def test_profile(self):
+        text = ("I think it's fine. I don't love it, but I'll ship it; we can fix it later. "
+                "The colour is wrong. I've organised the files by date.") * 3
+        p = unbot.voice_profile([("me.md", text)])
+        self.assertEqual(p["person"], "I")
+        self.assertEqual(p["spelling"], "UK")
+        self.assertGreater(p["contractions_per_1k"], 50)
+        self.assertGreater(p["semicolons_per_1k"], 0)
+
+    def test_compare_flags_mismatches(self):
+        sample = unbot.voice_profile([("s.md", "We ship small. We test it. It's quick. We like that. " * 10)])
+        draft = unbot.voice_profile([("d.md", ("Furthermore, the organization has implemented a comprehensive set of initiatives "
+                                                "designed to improve outcomes across every department. ") * 10)])
+        rows = {r["trait"]: r["match"] for r in unbot.compare_voice(sample, draft)}
+        self.assertFalse(rows["sentence_words_avg"])
+        self.assertFalse(rows["contractions_per_1k"])
+
+    def test_cli(self):
+        sample = os.path.join(ROOT, "docs", "examples", "after.md")
+        draft = os.path.join(ROOT, "docs", "examples", "before.md")
+        code, out, _ = run_cli("voice", sample, "--against", draft)
+        self.assertEqual(code, 0)
+        self.assertIn("Voice match:", out)
+        code, out, _ = run_cli("voice", sample, "--format", "json")
+        self.assertIn("sentence_words_avg", json.loads(out)["sample"])
+
+
+class TestPackage(unittest.TestCase):
+    """Every place that names the version agrees, so a release never ships half-bumped."""
+
+    def test_versions_match(self):
+        v = unbot.VERSION
+        for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["version"], v, rel)
+        with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["plugins"][0]["version"], v)
+        skill = slurp(os.path.join(ROOT, "skills", "unbot", "SKILL.md"))
+        self.assertIn("version: %s" % v, skill)
+        self.assertIn("aijacob/unbot@v%s" % v, skill)
+        self.assertIn("aijacob/unbot@v%s" % v, slurp(os.path.join(ROOT, "README.md")))
+        first = re.search(r"^## (\S+)", slurp(os.path.join(ROOT, "CHANGELOG.md")), re.M).group(1)
+        self.assertEqual(first, v)
+
+    def test_installed_guard_rules_do_not_fail_the_file(self):
+        self.assertEqual(rules_in("# Project\n\nShort intro.\n\n" + unbot.GUARD_BLOCK + "\n"), set())
+
+    def test_agent_manifests(self):
+        y = slurp(os.path.join(ROOT, "skills", "unbot", "agents", "openai.yaml"))
+        self.assertIn("display_name:", y)
+        with open(os.path.join(ROOT, "package.json"), encoding="utf-8") as fh:
+            pkg = json.load(fh)
+        self.assertNotIn("version", pkg)
+        for path in pkg["pi"]["skills"]:
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, path, "SKILL.md")), path)
+
+
 class TestOwnDocs(unittest.TestCase):
     """unbot's own prose must pass unbot."""
 
     def test_readme_and_docs_score_a(self):
-        paths = [os.path.join(ROOT, p) for p in ("README.md", "CONTRIBUTING.md", "skills/unbot/SKILL.md")]
+        paths = [os.path.join(ROOT, p) for p in ("README.md", "CONTRIBUTING.md", "AGENTS.md", "CHANGELOG.md", "skills/unbot/SKILL.md")]
         r = unbot.run_audit(paths, unbot.Config())
         self.assertGreaterEqual(r["summary"]["score"], 90, unbot.render_text(r, unbot.Color(False)))
 

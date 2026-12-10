@@ -13,14 +13,19 @@ Thanks for helping. A few rules keep unbot accurate and fair to human writers.
 
 ## Adding a pattern
 
-1. Open a "New pattern" issue with three real examples and two human sentences that should not match.
+1. Open a "Missed tell" issue with three real examples, two human sentences that should not match, and the closest existing rule. Most new tells fit an existing rule.
 2. Add the regex to `HIT_PATTERNS` (or a check in `_doc_rules` for document-level patterns) and the entry to `RULES`.
-3. Document it in `skills/unbot/references/rules.md` under a `### RULEID` heading.
-4. Add tests and run them:
+3. Document it in `skills/unbot/references/rules.md` under a `### RULEID` heading, and in the coverage table if it maps to a Wikipedia pattern. If a careful writer often uses the pattern on purpose, add it to `WEAK_RULES`.
+4. Run it against the human READMEs in the benchmark (see "Tested on real READMEs" in the README). None may drop below B.
+5. Add tests and run them:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## Releasing
+
+Bump the version in `unbot.py`, both plugin manifests, the Cursor manifest, SKILL.md, the README Action example and CHANGELOG.md. `TestPackage` fails until they agree.
 
 ## Reporting false positives
 

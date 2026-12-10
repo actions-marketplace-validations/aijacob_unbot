@@ -24,7 +24,7 @@ jobs:
       - name: unbot checks its own docs
         uses: ./
         with:
-          paths: "README.md CONTRIBUTING.md skills/unbot/SKILL.md"
+          paths: "README.md CONTRIBUTING.md AGENTS.md CHANGELOG.md skills/unbot/SKILL.md"
           fail-under: "90"
       - name: unbot catches a bot-written post
         id: bad
@@ -37,3 +37,10 @@ jobs:
       - name: The bad post must fail
         if: steps.bad.outcome != 'failure'
         run: exit 1
+      - name: The example rewrite keeps every fact
+        run: python skills/unbot/scripts/unbot.py verify docs/examples/before.md docs/examples/after.md
+      - name: Plugin manifests are valid JSON
+        run: |
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json .cursor-plugin/plugin.json package.json; do
+            python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" || exit 1
+          done

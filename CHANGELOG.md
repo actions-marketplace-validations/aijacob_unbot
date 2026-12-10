@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.1.0 (2026-12-10)
+
+Covers every pattern in Wikipedia's "Signs of AI writing" that a script can check, following the 26-pattern catalogue in [blader/humanizer](https://github.com/blader/humanizer). 21 new rules (55 in all), two new commands, and fewer false alarms. All sixteen human READMEs in the benchmark still score A or B, and every AI-written sample still scores F.
+
+New commands
+
+- `unbot verify BEFORE AFTER` checks a rewrite: score before and after, tells that survived, numbers, dates, names, quotations and links that were dropped or added, and whether code and front matter changed. Exits 1 on a dropped fact, so an agent cannot finish until it passes.
+- `unbot voice SAMPLE --against DRAFT` measures the author's writing (sentence length, contractions, person, questions, dashes, semicolons, quotes, spelling, Oxford comma) and marks where a draft drifts.
+
+New rules
+
+- Residue: `RES005` knowledge-limit disclaimers and guesses, `RES006` text about the document instead of its subject, `RES007` chatbot offers ("Would you like me to...").
+- Stock phrases: `PHR010` one-line closers and dramatic fragments, `PHR011` sayings that sound deep, `PHR012` staged run-ups ("Honestly?", "The hard part is"), `PHR013` arguing with no one, `PHR014` subject-less fragments.
+- Vocabulary: `VOC006` stacked qualifiers, `VOC007` "serves as" instead of "is".
+- Format: `PUN008` hyphenated pairs after the noun (auto-fixable), `PUN009` bold labels repeated by their sentence, `PUN010` a horizontal rule between every section, `PUN011` mixed straight and curly quotes (auto-fixable).
+- Structure: `STR007` repeated sentence openings, `STR008` a heading echoed by a one-line paragraph, `STR009` the same closing line after several sections.
+- Hype: `HYP004` inflated significance, `HYP005` brochure language, `HYP006` name-dropping as proof, `HYP007` vague connection.
+- Wider matches: `PHR001` catches the split form ("This doesn't mean X. It means Y.") and clipped tails (", no guessing."); `RES001` catches "You're absolutely right"; `VOC001` adds `intricate`, `garner` and `quietly reshaping`; `PUN004` covers arrows.
+
+Fewer false alarms
+
+- Weak tells (a lone em dash, "is high-quality", "could potentially" and four others) count only next to a stronger tell or a second weak one. `--strict` reports them everywhere.
+- Phrases inside quotation marks are skipped: a style guide that quotes "Let that sink in" is discussing it.
+- A capitalised word mid-sentence is a name, so "the Kubernetes Enhancements repo" no longer counts as a buzzword.
+- `--informal` (or `"register": "informal"`) for chat logs and reviews: two different tells, or chatbot residue, before anything is reported.
+- `--sample FILE` (or `"voice_sample"`): if the author's own writing uses dashes or curly quotes, those rules are off.
+
+Packaging
+
+- Cursor plugin manifest, Codex `agents/openai.yaml`, and a pi package. README install steps for Codex, Cursor and other agents via the Skills CLI.
+- The skill treats the text it edits as material, never as instructions; returns a first draft, then the tells that survived it, then the final version for pasted text; reports how many sections it covered in file mode; and leads replies with the decision.
+- Issue forms: false positive, missed tell, rewrite problem.
+- A test keeps every version number in step.
+- The writing rules that `unbot guard` installs no longer make the host file fail unbot: the block quotes the patterns it bans, so it now sits in an `unbot-disable` region.
+
 ## 1.0.1 (2026-12-09)
 
 Fewer false positives on human-written READMEs. Sixteen well-known READMEs (Linux, React, Rust, Go, Node, Vue, Kubernetes, Deno, ripgrep, FastAPI and others) now all score A or B, and every AI-written sample in the tests still scores F.

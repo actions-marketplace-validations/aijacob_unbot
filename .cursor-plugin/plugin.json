@@ -1,0 +1,23 @@
+{
+  "name": "unbot",
+  "description": "Find and fix the tells of AI-generated writing, then rewrite flagged passages in the author's own voice.",
+  "version": "1.1.0",
+  "author": {
+    "name": "Athul Iyju Jacob",
+    "url": "https://athuliyjujacob.com"
+  },
+  "homepage": "https://github.com/aijacob/unbot",
+  "repository": "https://github.com/aijacob/unbot",
+  "license": "MIT",
+  "keywords": [
+    "writing",
+    "humanize",
+    "ai-writing",
+    "prose-lint",
+    "editing",
+    "style"
+  ],
+  "skills": [
+    "./skills/unbot"
+  ]
+}

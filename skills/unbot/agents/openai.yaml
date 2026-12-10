@@ -1,0 +1,4 @@
+interface:
+  display_name: "unbot"
+  short_description: "Find and fix the tells of AI-written text, in your own voice"
+  default_prompt: "Use $unbot to check this text for AI-writing tells and rewrite the flagged parts in my voice without changing any facts."

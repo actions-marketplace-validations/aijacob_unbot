@@ -1,0 +1,31 @@
+name: False positive
+description: unbot flagged writing that a person wrote well.
+labels: ["false positive"]
+body:
+  - type: input
+    id: rule
+    attributes:
+      label: Rule ID
+      placeholder: PHR012
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Smallest text that reproduces it
+      description: Remove anything private.
+      render: markdown
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: python3 unbot.py audit README.md
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is fine
+      description: Say why a careful writer would write it this way, for example a quotation, a name or a term of art.

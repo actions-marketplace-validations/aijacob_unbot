@@ -1,0 +1,24 @@
+name: Missed tell
+description: A sign of AI writing that no current rule catches.
+labels: ["new rule"]
+body:
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: Real text that shows the tell. Remove anything private.
+    validations:
+      required: true
+  - type: textarea
+    id: human
+    attributes:
+      label: How a person would write it
+    validations:
+      required: true
+  - type: textarea
+    id: closest
+    attributes:
+      label: Closest existing rule
+      description: Run `unbot rules` and name the nearest one, then say why it misses this. Most new tells fit an existing rule.
+    validations:
+      required: true

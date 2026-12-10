@@ -1,7 +1,7 @@
 <!-- unbot-disable-file: this file quotes every pattern it describes -->
 # unbot rules
 
-34 rules in 6 categories. Each rule has a permanent ID. Per-hit rules add weight for every match; document rules fire once per file when a pattern dominates. The rhythm and structure rules (all `STR` rules, plus `PUN007`) only run on documents with at least 300 words of prose, because a short README with one-line sections tells you nothing about rhythm.
+55 rules in 6 categories. Each rule has a permanent ID. Per-hit rules add weight for every match; document rules fire once per file when a pattern dominates. The rhythm and structure rules (all `STR` rules, plus `PUN007`) only run on documents with at least 300 words of prose, because a short README with one-line sections tells you nothing about rhythm.
 
 ## How the score works
 
@@ -10,6 +10,11 @@
 - Each document-level finding adds a fixed amount: medium 6, low 3.
 - Score = `100 × e^(−density / 50)`, rounded. Grades: A 90+, B 80+, C 70+, D 60+, F below 60.
 - **Gate.** Any `RES001`, `RES002` or `RES003` finding caps the score at 49. Pasted chatbot residue is never acceptable in published text, however clean the rest is.
+- **Weak alone.** `PUN001`, `PUN008`, `PUN011`, `VOC006`, `HYP007`, `RES006` and `PHR014` describe choices a careful writer makes on purpose. A per-hit weak finding is reported only when a stronger finding, or a second weak one, sits in the same paragraph or list item. `PUN011` needs any stronger finding in the file. `--strict` (or `"strict": true`) reports them everywhere.
+- **Quotations.** A per-hit finding that sits entirely inside double quotation marks (straight or curly, up to 200 characters) is skipped: the writer is discussing the phrase, not using it. Citation artifacts (`RES002`) and placeholders (`RES003`) count anywhere.
+- **Overlap.** A 1.1 rule does not fire on a phrase an older rule already matched in full, so a phrase is not counted twice.
+- **Informal register.** With `--informal` (or `"register": "informal"`), chatbot residue always counts, but other findings are reported only when at least two different per-hit rules fire in the file, and file-level rhythm rules are off. Chat messages, comments and reviews have their own register.
+- **Voice sample.** With `--sample FILE` (or `"voice_sample"`), unbot measures the author's own writing. If it has 2 or more dashes per 1,000 words, `PUN001` and `PUN002` are off. If it uses curly quotes, `PUN011` is off. If it has 6 or more exclamation marks per 1,000 words, `PUN007` is off.
 
 Code blocks, inline code, URLs, link targets, HTML tags, `<script>`, `<style>`, `<pre>` and front matter are masked before any rule runs.
 
@@ -24,7 +29,10 @@ Put `.unbot.json` in the directory you run unbot from (or pass `--config`):
   "extra_words": ["synergize", "best-of-breed"],
   "exclude": ["docs/legal/*", "CHANGELOG.md"],
   "extensions": [".md", ".mdx", ".html"],
-  "fail_under": 80
+  "fail_under": 80,
+  "strict": false,
+  "register": "informal",
+  "voice_sample": "docs/my-writing.md"
 }
 ```
 
@@ -33,6 +41,9 @@ Put `.unbot.json` in the directory you run unbot from (or pass `--config`):
 - `extra_words`: your own banned words, reported as `VOC001`.
 - `exclude`: glob patterns matched against the relative path or file name.
 - `fail_under`: default threshold for `audit` when `--fail-under` is not given.
+- `strict`: report weak tells even when they appear alone.
+- `register`: `"informal"` for chat logs, comments and reviews.
+- `voice_sample`: a file of the author's own writing; see "Voice sample" above.
 
 Inline control, in Markdown or HTML comments:
 
@@ -55,7 +66,7 @@ Text that only exists because it was pasted out of a chat window.
 
 **Chatbot boilerplate left in the text.** High, gate.
 
-Matches: "As an AI", "I hope this helps", "I'd be happy to help", "Let me know if you'd like", "Feel free to ask", "Great question", sentence-initial "Certainly!", "Absolutely!", "Of course!", "Sure! Here's", "Here's a revised version", "As of my last knowledge update", "I cannot browse".
+Matches: "As an AI", "I hope this helps", "I'd be happy to help", "Let me know if you'd like", "Feel free to ask", "Great question", sentence-initial "Certainly!", "Absolutely!", "Of course!", "Sure! Here's", "Here's a revised version", "As of my last knowledge update", "up to my last training update", "I cannot browse", "You're absolutely right", "Should I continue?".
 
 Why: it is conversation addressed to the person who prompted the model. In a published page it tells every reader the text was pasted. There is no context where it belongs.
 
@@ -91,13 +102,43 @@ Why: the opening line is the most valuable spot in any text. Spending it on a ta
 
 Fix: start with the first real point.
 
+### RES005
+
+**Knowledge-limit disclaimer or guess.** Medium.
+
+Matches: "While specific details about X are limited", "based on available information", "not widely documented", "in the provided sources", "maintains a low profile", "keeps her personal life private", "it is believed that", "she likely grew up / studied / began".
+
+Why: the model noting where its knowledge ends, then filling the gap with something plausible. Readers take the guess as fact.
+
+Fix: say what the source does not show ("The sources don't give her birthplace"), or cut the sentence.
+
+### RES006
+
+**Describes the document instead of its subject.** Low, weak alone.
+
+Matches: "The table below compares", "This section is organised by", "Below is a breakdown of", "compiled from various sources", "anything we could not confirm is flagged", "was added to replace".
+
+Why: the reader can see the table. Narrating the layout, the method or the previous version spends a sentence on the writer's process instead of the subject. Change logs and migration guides are the exception for "replaced".
+
+Fix: describe the subject. State a convention only when the reader cannot infer it.
+
+### RES007
+
+**Chatbot offer to do more.** Medium.
+
+Matches: "Would you like me to", "Do you want me to", "Want me to ...?", "Shall I continue", "If you'd like, I can", "I can also help / create / draft".
+
+Why: the closing offer of a chat reply. Published text has nobody to offer it to.
+
+Fix: delete it. A real offer in an email ("I can send the deck Monday") is specific and rarely matches.
+
 ## Stock phrases (PHR)
 
 ### PHR001
 
 **"Not X, but Y" contrast template.** Medium.
 
-Matches: "It's not just X, it's Y", "It's not X. It's Y.", "isn't just", "not just X but Y", "more than just X: it's Y". The ordinary English "not only X but also Y" is not flagged.
+Matches: "It's not just X, it's Y", "It's not X. It's Y.", "isn't just", "not just X but Y", "more than just X: it's Y", the split form "This doesn't mean X. It means Y.", and the clipped tail ", no guessing." / ", no fuss.". The ordinary English "not only X but also Y" and pricing lines like ", no credit card required" are not flagged.
 
 Why: the most recognisable sentence shape in generated prose. It invents a position nobody held (X) to make Y sound like an insight.
 
@@ -183,15 +224,65 @@ Why: manufactured suspense for an answer the writer already has.
 
 Fix: "The result was a 40% lift."
 
+### PHR010
+
+**One-line closer or dramatic fragment.** Medium.
+
+Matches: "That's the real win.", "That's what matters.", "That distinction matters.", "This shows the importance of", "The message was clear", "It was a lesson in", "nothing more, nothing less", and lowercase fragments with full stops between words ("every. single. day.").
+
+Why: the line tells the reader how to feel about the sentence before it instead of adding to it.
+
+Fix: cut it. Keep a short closing line only when it adds a fact or consequence the paragraph did not show.
+
+### PHR011
+
+**Saying that sounds deep.** Medium.
+
+Matches: "The real question is", "What really matters is", "the heart of the matter", "the deeper issue", "X is the language of Y", "the currency of", "becomes a trap", "not a tool but a mirror", sentence-initial "Fundamentally," and "In reality,".
+
+Why: an ordinary point dressed as a hidden truth or an aphorism. The dressing adds no detail.
+
+Fix: replace the saying with the specific claim.
+
+### PHR012
+
+**Staged run-up before the point.** Medium.
+
+Matches: "Let's break it down", "Let's take a closer look", "Here's what you need to know", "Now let's look at", sentence-initial "Heads up:", "Quick note:", "Real talk:", "Honestly?", "Look,", "The thing is", "Let's be honest", "Let me tell you", "The hard part is", "the part that matters".
+
+Why: announcing the point or staging a moment of candour instead of making the point. "The part" stands in for a thing the text never names. "Honestly" inside an ordinary sentence is fine; the tell is the standalone opener.
+
+Fix: delete the run-up, not just its tone, and name the thing "the part" refers to. A literal part (part two of an upload) is not flagged.
+
+### PHR013
+
+**Arguing with no one.** Medium.
+
+Matches: "This isn't (mainly) about", "I'm not saying", "Don't get me wrong", "This is not to say", "A tempting approach would be", "One might be tempted", "The obvious fix would be", "You might be thinking", "It would be easy to just", sentence-initial "To be clear,", "Some might argue".
+
+Why: an answer to an objection nobody raised, or a rejected option nobody proposed. Usually a leftover from an earlier draft.
+
+Fix: delete the defence and keep any real claim. Keep an objection the text attributes to someone and answers in full.
+
+### PHR014
+
+**Subject-less fragment.** Low, weak alone.
+
+Matches: "No configuration file needed.", "No setup required." at the start of a sentence.
+
+Why: the sentence hides who does what. On its own it's ordinary marketing copy; next to other tells it adds to the pattern.
+
+Fix: "You don't need a configuration file."
+
 ## Vocabulary (VOC)
 
 ### VOC001
 
 **Signature AI vocabulary.** Medium.
 
-Matches: delve, tapestry, testament, realm, embark, intricacies, intricate, multifaceted, ever-evolving, beacon, symphony of, labyrinth, interplay, unwavering, bustling, nestled, plethora, myriad, commendable, treasure trove, meticulous, underscore (verb), kaleidoscope. Plus any `extra_words` from your config.
+Matches: delve, tapestry, testament, realm, embark, intricacies, intricate, garner, "quietly reshaping/redefining/becoming", multifaceted, ever-evolving, beacon, symphony of, labyrinth, interplay, unwavering, bustling, nestled, plethora, myriad, commendable, treasure trove, meticulous, underscore (verb), kaleidoscope. Plus any `extra_words` from your config.
 
-Why: words that appear in generated text many times more often than in human writing from the same period. One is a coincidence. Several are a fingerprint.
+Why: words that appear in generated text many times more often than in human writing from the same period. One is a coincidence. Several are a fingerprint. A capitalised match in the middle of a sentence is a name ("the Kubernetes Enhancements repo") and is skipped; headings are still checked.
 
 Fix: use the plain word (explore, mix, proof, field, start, details, many) or restructure.
 
@@ -199,7 +290,7 @@ Fix: use the plain word (explore, mix, proof, field, start, details, many) or re
 
 **Corporate buzzword.** Low.
 
-Matches: leverage, robust, seamless, streamline, empower, elevate, unlock (the/your/new/growth/value/potential...), unleash, harness, foster, bolster, pivotal, crucial, paramount, comprehensive, transformative, holistic, synergy, cutting-edge, game-changer, groundbreaking, revolutionize, innovative, landscape, vibrant, showcase, boast, facilitate, endeavor, curated, actionable insights.
+Matches: leverage, robust, seamless, streamline, empower, elevate, unlock (the/your/new/growth/value/potential...), unleash, harness, foster, bolster, pivotal, crucial, paramount, comprehensive, transformative, holistic, synergy, cutting-edge, game-changer, groundbreaking, revolutionize, innovative, landscape, vibrant, showcase, boast, facilitate, endeavor, curated, actionable insights, enhance.
 
 Why: these words claim a quality instead of showing it. Low weight per hit, so only density hurts.
 
@@ -243,6 +334,26 @@ Fix: delete it, or show the size with a number.
 | has/have the ability to, is/are able to | can |
 | in close proximity to | near |
 
+### VOC006
+
+**Stacked qualifiers.** Low, weak alone.
+
+Matches: "could potentially", "might possibly", "may arguably", "potentially could", "it could be argued", "in some cases it may".
+
+Why: editing passes stack qualifiers to soften an overstatement until no claim is left. One hedge is honest; two in a row are padding.
+
+Fix: keep the one qualifier the source supports: "may".
+
+### VOC007
+
+**Avoids "is" and "has".** Low.
+
+Matches: "serves as a", "functions as the", "operates as a", "served as LAAA's". The figurative forms ("serves as a testament") belong to `PHR006`.
+
+Why: a longer verb standing in for "is".
+
+Fix: "Gallery 825 is the school's exhibition space."
+
 ## Punctuation and format (PUN)
 
 ### PUN001
@@ -273,9 +384,9 @@ Fix: write the items as plain sentences, or move the data into a table.
 
 ### PUN004
 
-**Emoji as a bullet or heading ornament.** Low.
+**Emoji or arrow as a bullet or heading ornament.** Low.
 
-Fix: remove decorative emoji from headings and list markers. Emoji inside a sentence are not flagged.
+Fix: remove decorative emoji and arrows (→, ▶, ➡) from headings and list markers. Emoji inside a sentence are not flagged.
 
 ### PUN005
 
@@ -288,6 +399,38 @@ Fix: remove decorative emoji from headings and list markers. Emoji inside a sent
 ### PUN007
 
 **Exclamation overload.** Low, once per file. Fires at 4 or more and over 6 per 1,000 words, in documents of 300+ words.
+
+### PUN008
+
+**Hyphenated pair after the noun.** Low, weak alone. Auto-fixable.
+
+Matches: "is high-quality", "are well-documented", "remains long-term", "was real-time" and similar compounds after a linking verb, at the end of a clause.
+
+Why: compound modifiers take a hyphen before the noun ("a high-quality report") and usually lose it after ("the report is high quality"). Generated text hyphenates them everywhere. Words the dictionary always hyphenates (third-party, time-consuming) are not on the list.
+
+Fix: `unbot fix` replaces the hyphen with a space.
+
+### PUN009
+
+**Bold label repeated by its own sentence.** Low.
+
+Matches: list items like `**Performance:** Performance improved` or `**User Experience:** The user experience is better`.
+
+Why: the label and the first words say the same thing.
+
+Fix: drop the label, or write the list as one sentence.
+
+### PUN010
+
+**Horizontal rule between every section.** Low, once per file. Fires on 3 or more Markdown rules (`---`, `***`) in a file with 3 or more headings, when rules separate most sections. Front matter does not count.
+
+### PUN011
+
+**Mixed straight and curly quotes.** Low, once per file, weak alone. Auto-fixable. Fires on 2 or more curly double quotes and 2 or more straight ones in the same Markdown or text file.
+
+Why: text pasted from a chat window keeps its curly quotes while the rest of the file uses straight ones. One style is fine; the mix is the sign.
+
+Fix: `unbot fix` makes the curly ones straight. If your house style is curly, pass a sample with `--sample`.
 
 ## Structure and rhythm (STR)
 
@@ -317,6 +460,22 @@ Why: human writing is bursty, with short sentences beside long ones. Generated t
 
 **Transition-word scaffolding.** Medium, once per file. Fires when 3 or more sentences, and 10% of all sentences, open with a `VOC003` transition.
 
+### STR007
+
+**Repeated sentence openings.** Low. Fires on three sentences in a row, in one paragraph, that start with the same word ("She noted... She noted... She filed..."). Articles do not count.
+
+Fix: merge the sentences, or start one with the action. A deliberate triple ("She came. She saw. She conquered.") can be suppressed in place.
+
+### STR008
+
+**Heading echoed by a one-line paragraph.** Low. Fires when a heading is followed by a one-sentence paragraph of five words or fewer ("## Performance" then "Speed matters.") and then the real content. Lines with links or code are ignored.
+
+Fix: delete the echo and start with the content.
+
+### STR009
+
+**Same closing line repeated.** Medium, once per file. Fires when the same short paragraph (12 words or fewer, plain prose) appears two or more times, the "That is the real win." after every section. Table rows and link lines are ignored.
+
 ## Hype and vagueness (HYP)
 
 ### HYP001
@@ -342,3 +501,80 @@ Fix: name and link the source, or cut the claim.
 Matches: "one of the best/most/leading/top", "industry-leading", "market-leading", "a leading provider".
 
 Fix: give the rank, the number or the customer.
+
+### HYP004
+
+**Inflated significance.** Medium.
+
+Matches: "marking a pivotal moment", "a watershed moment", "reflects a broader trend", "an enduring legacy", "left an indelible mark", "setting the stage for", "Despite these challenges", "continues to thrive", "Exciting times lie ahead", "The future looks bright", "a step in the right direction", "a new chapter", "shaping the future of", and stock headings like "Challenges and Legacy" and "Future Outlook".
+
+Why: an ordinary fact said to mark a change, prove a legacy or promise a future. The fact underneath is usually fine.
+
+Fix: keep the fact and drop the significance. End on the last concrete fact.
+
+### HYP005
+
+**Brochure language.** Low.
+
+Matches: breathtaking, must-visit, must-see, stunning, renowned, picturesque, hidden gem, awe-inspiring, unforgettable, "rich cultural heritage", "natural beauty", "commitment to excellence".
+
+Why: ad copy for places, products and organisations.
+
+Fix: say what the thing is and where it is.
+
+### HYP006
+
+**Name-dropping as proof.** Low.
+
+Matches: "featured in / cited in / profiled in" followed by a list of three or more outlets, "a strong social media presence", "industry reports suggest", "observers have noted", "several publications", "widely regarded as".
+
+Why: a list of famous names stands in for what any of them said.
+
+Fix: name one source and what it said, or cut the list.
+
+### HYP007
+
+**Vague connection.** Low, weak alone.
+
+Matches: "was associated with the leadership of", "is affiliated with the development of", "in connection with the celebrations".
+
+Why: hides whether the person founded, ran or advised the thing.
+
+Fix: name the relationship if you know it; keep the vague wording if you don't.
+
+---
+
+## Coverage of Wikipedia's "Signs of AI writing"
+
+Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) is the best public catalogue of these patterns. [blader/humanizer](https://github.com/blader/humanizer) groups it into 26 patterns ordered by strength. This is where each one lives in unbot.
+
+| # | Pattern | unbot rules |
+|---:|---|---|
+| 1 | Not X but Y | `PHR001` |
+| 2 | One-line closers and dramatic fragments | `PHR010`, `PHR008`, `PHR005`, `STR009` |
+| 3 | Sayings that sound deep | `PHR011`, `PHR006` ("at its core") |
+| 4 | Staged run-up before the point | `PHR012`, `PHR003`, `PHR005` |
+| 5 | Arguing with no one | `PHR013` |
+| 6 | Forced triads | `STR001` |
+| 7 | Repeated sentence openings | `STR007` |
+| 8 | Dashes as the universal connector | `PUN001`, `PUN002` (and `--sample`) |
+| 9 | Stacked qualifiers | `VOC006`, `STR004` |
+| 10 | Hyphenated pairs everywhere | `PUN008` |
+| 11 | Passive voice and missing subjects | `PHR014` (subject-less fragments only) |
+| 12 | Overused AI words | `VOC001`, `VOC002`, `VOC003` |
+| 13 | Inflated significance | `HYP004`, `PHR006`, `PHR007`, `PHR004` |
+| 14 | Vague connection or association | `HYP007` |
+| 15 | Shallow -ing phrases | `PHR007` |
+| 16 | Sales language | `HYP005`, `HYP001` |
+| 17 | Borrowed authority | `HYP002`, `HYP006` |
+| 18 | Avoiding is, are and has | `VOC007`, `VOC002` (boasts) |
+| 19 | Bold as decoration | `PUN003`, `PUN005`, `PUN009` |
+| 20 | Decorative headings | `PUN006`, `PUN004`, `PUN010` |
+| 21 | Curly quotation marks | `PUN011` (when mixed with straight ones) |
+| 22 | Chatbot residue | `RES001`, `RES007`, `RES002` |
+| 23 | Knowledge-limit disclaimers and guesses | `RES005`, `RES001` |
+| 24 | A heading repeated in the first sentence | `STR008` |
+| 25 | Writing about the document | `RES006`, `RES004` |
+| 26 | Re-explaining what the reader knows | The skill's rewrite pass (step 3, rule 7). A script can't see the conversation a reply belongs to. |
+
+General passive voice is left to the rewrite pass: a regex can't tell "the results are preserved automatically" from a passive sentence that is the clearest way to say something.

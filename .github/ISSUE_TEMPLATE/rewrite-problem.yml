@@ -1,0 +1,43 @@
+name: Rewrite problem
+description: A rewrite kept a tell, dropped or invented a fact, or changed text that was fine.
+labels: ["rewrite"]
+body:
+  - type: dropdown
+    id: problem
+    attributes:
+      label: What went wrong
+      options:
+        - A tell survived the rewrite
+        - The rewrite dropped or changed a fact
+        - The rewrite added a fact that was not in the source
+        - The rewrite changed text that was fine
+        - It does not sound like the author
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input text
+      description: The text you gave unbot. Remove anything private.
+    validations:
+      required: true
+  - type: input
+    id: call
+    attributes:
+      label: How you called it
+      description: The agent and model, and your exact prompt.
+      placeholder: "Claude Code, /unbot then the file path"
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: unbot verify output
+      description: Run `python3 unbot.py verify before.md after.md` and paste the result, if you can.
