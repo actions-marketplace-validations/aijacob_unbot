@@ -45,6 +45,8 @@ Put `.unbot.json` in the directory you run unbot from (or pass `--config`):
 - `register`: `"informal"` for chat logs, comments and reviews.
 - `voice_sample`: a file of the author's own writing; see "Voice sample" above.
 
+An empty config file means the defaults. A broken one (bad JSON, or a setting of the wrong type) stops unbot with exit code 2 and a message naming the problem. `unbot.json` is also read as a config, so save reports under another name such as `unbot-report.json`; a saved report found under a config name is skipped.
+
 Inline control, in Markdown or HTML comments:
 
 ```markdown

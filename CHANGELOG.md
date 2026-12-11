@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 (2026-12-11)
+
+Fixed
+
+- An empty `unbot.json` in the working folder crashed every run with a Python traceback. The usual cause was `unbot audit --format json > unbot.json`: the shell creates the empty file before unbot starts, and `unbot.json` is also a config name. An empty config file now means the defaults.
+- A saved unbot report found under a config name is skipped instead of read as settings.
+- A broken config stops with one line naming the file and the problem (bad JSON with its line and column, or a setting of the wrong type) and exit code 2, so CI can tell it apart from a low score. A config that disables a rule ID unbot doesn't know prints a warning.
+- `disable`, `exclude` and the other list settings accept a single string, and `extensions` accepts entries without the leading dot. A UTF-8 byte order mark at the start of the file is ignored.
+- The skill now saves its report as `unbot-report.json`, matching the GitHub Action, so it never lands on a config name.
+
 ## 1.1.0 (2026-12-10)
 
 Covers every pattern in Wikipedia's "Signs of AI writing" that a script can check, following the 26-pattern catalogue in [blader/humanizer](https://github.com/blader/humanizer). 21 new rules (55 in all), two new commands, and fewer false alarms. All sixteen human READMEs in the benchmark still score A or B, and every AI-written sample still scores F.

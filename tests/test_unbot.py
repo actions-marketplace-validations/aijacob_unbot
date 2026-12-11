@@ -627,6 +627,76 @@ class TestPackage(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, path, "SKILL.md")), path)
 
 
+class TestConfigFiles(unittest.TestCase):
+    """Config files found in the working folder must never crash unbot."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        with open(os.path.join(self.d, "a.md"), "w", encoding="utf-8") as fh:
+            fh.write("We delve into it.\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def run_in(self, *args, config=None, name="unbot.json"):
+        if config is not None:
+            with open(os.path.join(self.d, name), "w", encoding="utf-8") as fh:
+                fh.write(config)
+        p = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, encoding="utf-8",
+                           cwd=self.d, env=dict(os.environ, NO_COLOR="1"))
+        return p.returncode, p.stdout, p.stderr
+
+    def test_empty_or_blank_config_means_defaults(self):
+        for text in ("", "   \n\n", "﻿"):
+            with self.subTest(text=repr(text)):
+                code, out, err = self.run_in("audit", "a.md", "--format", "json", config=text)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(json.loads(out)["findings"][0]["rule"], "VOC001")
+
+    def test_report_redirected_into_unbot_json(self):
+        # Like `unbot audit ... > unbot.json`: the empty file exists before unbot starts.
+        with open(os.path.join(self.d, "unbot.json"), "w", encoding="utf-8") as fh:
+            p = subprocess.run([sys.executable, SCRIPT, "audit", "a.md", "--format", "json"], stdout=fh,
+                               stderr=subprocess.PIPE, text=True, cwd=self.d)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        code, out, err = self.run_in("audit", "a.md", "--format", "json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["summary"]["findings"], 1)
+
+    def test_broken_config_is_a_clean_error(self):
+        for text, msg in (("{bad", "not valid JSON (line 1, column 2"),
+                          ("[1, 2]", "must hold a JSON object"),
+                          ('{"disable": [1]}', '"disable" must be a list of strings'),
+                          ('{"fail_under": "80"}', '"fail_under" must be a number'),
+                          ('{"register": "chatty"}', '"register" must be')):
+            with self.subTest(text=text):
+                code, out, err = self.run_in("audit", "a.md", config=text)
+                self.assertEqual(code, 2)
+                self.assertIn(msg, err)
+                self.assertNotIn("Traceback", err)
+
+    def test_lenient_values(self):
+        code, out, err = self.run_in("audit", "a.md", "--format", "json",
+                                     config='﻿{"disable": "voc001", "extensions": ["md"]}')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["findings"], [])
+        code, out, err = self.run_in("audit", "a.md", config='{"disable": ["XYZ999"]}')
+        self.assertIn("unknown rule XYZ999", err)
+
+    def test_dot_config_comes_first(self):
+        self.run_in("audit", "a.md", config="", name="unbot.json")
+        code, out, err = self.run_in("audit", "a.md", "--format", "json", config='{"disable": ["VOC001"]}', name=".unbot.json")
+        self.assertEqual(json.loads(out)["findings"], [])
+
+    def test_explicit_config_paths(self):
+        code, _, err = self.run_in("audit", "a.md", "--config", "nope.json")
+        self.assertEqual(code, 2)
+        self.assertIn("config not found", err)
+        code, _, err = self.run_in("audit", "a.md", "--config", "empty.json", config="", name="empty.json")
+        self.assertEqual(code, 0, err)
+
+
 class TestOwnDocs(unittest.TestCase):
     """unbot's own prose must pass unbot."""
 

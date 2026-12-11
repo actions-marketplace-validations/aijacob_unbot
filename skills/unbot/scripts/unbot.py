@@ -27,7 +27,7 @@ import re
 import statistics
 import sys
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 HOMEPAGE = "https://github.com/aijacob/unbot"
 
 DEFAULT_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".html", ".htm")
@@ -730,29 +730,94 @@ def split_sentences(flat, b):
 # Rules
 # --------------------------------------------------------------------------
 
+class ConfigError(ValueError):
+    pass
+
+
+def _str_list(data, key, default=()):
+    """A list of strings; a single string is accepted as a one-item list."""
+    v = data.get(key, list(default))
+    if v is None:
+        return list(default)
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, (list, tuple)) or not all(isinstance(x, str) for x in v):
+        raise ConfigError('"%s" must be a list of strings' % key)
+    return list(v)
+
+
 class Config:
     def __init__(self, data=None):
-        data = data or {}
-        self.disable = set(x.upper() for x in data.get("disable", []))
-        self.allow_words = [w.lower() for w in data.get("allow_words", [])]
-        self.extra_words = [w for w in data.get("extra_words", [])]
-        self.exclude = list(data.get("exclude", []))
-        self.extensions = tuple(data.get("extensions", DEFAULT_EXTENSIONS))
-        self.fail_under = data.get("fail_under")
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ConfigError("the file must hold a JSON object, like {\"disable\": [\"PUN001\"]}")
+        self.disable = set(x.strip().upper() for x in _str_list(data, "disable"))
+        self.allow_words = [w.lower() for w in _str_list(data, "allow_words")]
+        self.extra_words = [w for w in _str_list(data, "extra_words") if w.strip()]
+        self.exclude = _str_list(data, "exclude")
+        self.extensions = tuple(e if e.startswith(".") else "." + e
+                                for e in _str_list(data, "extensions", DEFAULT_EXTENSIONS))
+        fu = data.get("fail_under")
+        if fu is not None and (isinstance(fu, bool) or not isinstance(fu, (int, float)) or not 0 <= fu <= 100):
+            raise ConfigError('"fail_under" must be a number from 0 to 100')
+        self.fail_under = int(fu) if fu is not None else None
         self.strict = bool(data.get("strict", False))
-        self.informal = data.get("register", "") == "informal"
-        self.voice_sample = data.get("voice_sample")
+        reg = data.get("register", "")
+        if reg not in ("", None, "informal", "formal"):
+            raise ConfigError('"register" must be "informal" or "formal"')
+        self.informal = reg == "informal"
+        vs = data.get("voice_sample")
+        if vs is not None and not isinstance(vs, str):
+            raise ConfigError('"voice_sample" must be a file path')
+        self.voice_sample = vs or None
+        self.unknown_rules = sorted(r for r in self.disable if r not in RULES)
         self.extra_rx = _rx(r"\b(?:" + "|".join(re.escape(w) for w in self.extra_words) + r")\b") if self.extra_words else None
 
 
+def _die(msg):
+    """Usage and config problems exit 2, so CI can tell them from a low score (exit 1)."""
+    print(msg, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _is_report(data):
+    """unbot's own JSON report, saved under a name that is also a config name."""
+    return isinstance(data, dict) and data.get("tool") == "unbot" and "findings" in data
+
+
 def load_config(path=None):
+    """Find and read the config. An empty file means defaults; a broken one stops with a clear message."""
     cands = [path] if path else [os.path.join(os.getcwd(), n) for n in CONFIG_NAMES]
     for c in cands:
-        if c and os.path.isfile(c):
-            with open(c, encoding="utf-8") as fh:
-                return Config(json.load(fh)), c
+        if not (c and os.path.isfile(c)):
+            continue
+        try:
+            with open(c, encoding="utf-8-sig") as fh:
+                raw = fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            _die("unbot: can't read config %s: %s" % (c, e))
+        if not raw.strip():
+            return Config(), c
+        try:
+            data = json.loads(raw)
+        except ValueError as e:
+            _die("unbot: config %s is not valid JSON (line %d, column %d: %s)"
+                             % (c, getattr(e, "lineno", 0), getattr(e, "colno", 0), getattr(e, "msg", e)))
+        if _is_report(data):
+            if path:
+                _die("unbot: %s is an unbot report, not a config" % c)
+            continue  # a saved report, not settings; keep looking
+        try:
+            cfg = Config(data)
+        except ConfigError as e:
+            _die("unbot: config %s: %s" % (c, e))
+        if cfg.unknown_rules:
+            print("unbot: config %s disables unknown rule%s %s" % (c, "" if len(cfg.unknown_rules) == 1 else "s",
+                  ", ".join(cfg.unknown_rules)), file=sys.stderr)
+        return cfg, c
     if path:
-        raise SystemExit("unbot: config not found: %s" % path)
+        _die("unbot: config not found: %s" % path)
     return Config(), None
 
 
@@ -1881,7 +1946,7 @@ def _apply_sample(cfg, sample_path):
     if not path:
         return None
     if not os.path.isfile(path):
-        raise SystemExit("unbot: voice sample not found: %s" % path)
+        _die("unbot: voice sample not found: %s" % path)
     prof = voice_profile([(path, read_file(path))])
     if prof["dashes_per_1k"] >= 2:
         cfg.disable |= {"PUN001", "PUN002"}
