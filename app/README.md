@@ -23,6 +23,8 @@ Dependabot and Renovate are skipped. Pull requests from AI coding agents are rev
 
 Use the Action when you want everything inside your own CI. Use the app when you want reviews without touching workflows.
 
+The hosted app is [unbot-review](https://github.com/apps/unbot-review). Install it, pick the repositories, and the next pull request gets reviewed.
+
 ## Settings
 
 The app reads the same `.unbot.json` as the CLI and the Action, from the pull request's own head commit, so a change to the settings applies to the pull request that makes it. The app adds one optional block:
