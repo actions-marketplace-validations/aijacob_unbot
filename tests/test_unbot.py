@@ -330,6 +330,22 @@ class TestFix(unittest.TestCase):
         once = self.fix(fixture("ai-post.md"))
         self.assertEqual(self.fix(once), once)
 
+    def test_nested_and_indented_code_untouched(self):
+        # A ``` line inside a ```` block, and 4-space indented code, are code (#7).
+        nested = "Intro.\n\n````md\n```bash\necho \"in order to build\"\n```\n````\n"
+        self.assertEqual(self.fix(nested), nested)
+        tilde = "~~~~\n~~~\nin order to build\n~~~\n~~~~\n"
+        self.assertEqual(self.fix(tilde), tilde)
+        indented = "Run this:\n\n    print(\"a in order to b\")\n\nDone.\n"
+        self.assertEqual(self.fix(indented), indented)
+        # Prose after the code block is still fixed.
+        self.assertIn("We met to talk.", self.fix(nested + "\nWe met in order to talk.\n"))
+
+    def test_list_continuation_is_prose(self):
+        # Indented text under a list item is a paragraph, not code, so it still gets fixed.
+        out = self.fix("- First item\n\n    We met in order to talk.\n")
+        self.assertIn("We met to talk.", out)
+
     def test_cli_write_keeps_crlf(self):
         tmp = tempfile.mkdtemp()
         try:
@@ -339,6 +355,56 @@ class TestFix(unittest.TestCase):
             run_cli("fix", p, "--write")
             with open(p, "rb") as fh:
                 self.assertEqual(fh.read(), b"Ship it.\r\n\r\nDone.\r\n")
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_cli_write_skips_non_utf8(self):
+        raw = b"Caf\xe9 owners met in order to talk.\n"
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "l1.md")
+            with open(p, "wb") as fh:
+                fh.write(raw)
+            code, _, err = run_cli("fix", p, "--write")
+            self.assertEqual(code, 0)
+            self.assertIn("not valid UTF-8", err)
+            with open(p, "rb") as fh:
+                self.assertEqual(fh.read(), raw)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_cli_humanize_write_skips_non_utf8(self):
+        raw = b"Caf\xe9 owners met to talk.\n"
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "l1.md")
+            with open(p, "wb") as fh:
+                fh.write(raw)
+            options = os.path.join(tmp, "options.json")
+            with open(options, "w", encoding="utf-8") as fh:
+                json.dump({"paragraphs": []}, fh)
+            code, _, err = run_cli("humanize", p, "--apply", options, "--write", "--quiet")
+            self.assertEqual(code, 1)
+            self.assertIn("not valid UTF-8", err)
+            with open(p, "rb") as fh:
+                self.assertEqual(fh.read(), raw)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_bom_front_matter_untouched(self):
+        text = "\ufeff---\ntitle: \"Setup in order to deploy\"\n---\n\nHello there.\n"
+        self.assertEqual(self.fix(text), text)
+
+    def test_cli_write_keeps_bom(self):
+        front = b"\xef\xbb\xbf---\ntitle: \"Setup in order to deploy\"\n---\n\n"
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "bom.md")
+            with open(p, "wb") as fh:
+                fh.write(front + b"We met in order to talk.\n")
+            run_cli("fix", p, "--write")
+            with open(p, "rb") as fh:
+                self.assertEqual(fh.read(), front + b"We met to talk.\n")
         finally:
             shutil.rmtree(tmp)
 
@@ -387,6 +453,13 @@ class TestCLI(unittest.TestCase):
         sarif = json.loads(out)
         self.assertEqual(sarif["version"], "2.1.0")
         self.assertTrue(sarif["runs"][0]["results"])
+
+    def test_sarif_keeps_leading_dot(self):
+        paths = {".github/x.md": ".github/x.md", "./.github/x.md": ".github/x.md", "././a.md": "a.md", "../x": "../x"}
+        for path, uri in paths.items():
+            report = {"findings": [{"rule": "VOC005", "path": path, "line": 1, "column": 1}]}
+            result = json.loads(unbot.render_sarif(report))["runs"][0]["results"][0]
+            self.assertEqual(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], uri, path)
 
     def test_markdown_and_github(self):
         _, out, _ = run_cli("audit", "tests/fixtures/ai-post.md", "--format", "md")

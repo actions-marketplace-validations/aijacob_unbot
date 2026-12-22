@@ -492,6 +492,11 @@ def _mask_regex(buf, text, rx, group=0):
         _mask_span(buf, m.start(group), m.end(group))
 
 
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_INDENTED_CODE = re.compile(r"^(?: {4}|\t)")
+_LIST_ITEM = re.compile(r"^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s")
+
+
 def mask_markdown(text):
     buf = list(text)
     lines = text.split("\n")
@@ -500,31 +505,54 @@ def mask_markdown(text):
         offsets.append(pos)
         pos += len(ln) + 1
     i = 0
-    # front matter
-    if lines and lines[0].strip() in ("---", "+++"):
-        marker = lines[0].strip()
+    # front matter (a UTF-8 BOM is not part of the first line)
+    first = lines[0].lstrip("\ufeff").strip()
+    if first in ("---", "+++"):
+        marker = first
         for j in range(1, len(lines)):
             if lines[j].strip() == marker:
                 _mask_span(buf, 0, offsets[j] + len(lines[j]))
                 i = j + 1
                 break
-    fence = None
+    fence = None  # closing pattern for the open fenced block
+    in_list = False
+    prev_blank = True
     while i < len(lines):
         ln = lines[i]
         s = ln.lstrip()
+        blank = not s
+        opening = None if fence else _FENCE_OPEN.match(ln)
         if fence:
+            # A fence closes only on the same character, at least as long (CommonMark),
+            # so a ``` line inside a ```` block stays code.
             _mask_span(buf, offsets[i], offsets[i] + len(ln))
-            if s.startswith(fence):
+            if fence.match(ln):
                 fence = None
-        elif s.startswith("```") or s.startswith("~~~"):
-            fence = s[:3]
+        elif opening:
+            run = opening.group(1)
+            fence = re.compile(r"^ {0,3}%s{%d,}\s*$" % (re.escape(run[0]), len(run)))
             _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        elif not blank and prev_blank and not in_list and _INDENTED_CODE.match(ln):
+            # Indented code block: 4+ spaces or a tab after a blank line, outside a list.
+            j = i
+            while j < len(lines) and (not lines[j].strip() or _INDENTED_CODE.match(lines[j])):
+                _mask_span(buf, offsets[j], offsets[j] + len(lines[j]))
+                j += 1
+            i = j
+            prev_blank = False
+            continue
         elif re.match(r"^\s{0,3}\[[^\]]+\]:\s*\S", ln):  # link reference definition
             _mask_span(buf, offsets[i], offsets[i] + len(ln))
         elif re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", ln):  # table separator
             _mask_span(buf, offsets[i], offsets[i] + len(ln))
         elif re.match(r"^\s*(import|export)\s", ln):  # MDX
             _mask_span(buf, offsets[i], offsets[i] + len(ln))
+        if not fence and not blank:
+            if _LIST_ITEM.match(ln):
+                in_list = True
+            elif not ln[:1].isspace():
+                in_list = False
+        prev_blank = blank
         i += 1
     cur = "".join(buf)
     _mask_regex(buf, cur, re.compile(r"<!--.*?-->", re.S))
@@ -1231,10 +1259,11 @@ def _doc_rules(doc, cfg, add):
 def _front_matter_end(doc):
     """Index of the line that closes the front matter, or -1."""
     lines = doc.text.split("\n", 400)
-    if not lines or lines[0].strip() not in ("---", "+++"):
+    first = lines[0].lstrip("\ufeff").strip()
+    if first not in ("---", "+++"):
         return -1
     for j in range(1, len(lines)):
-        if lines[j].strip() == lines[0].strip():
+        if lines[j].strip() == first:
             return j
     return -1
 
@@ -1340,6 +1369,16 @@ def read_file(path):
         return sys.stdin.read()
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
+
+
+def is_utf8(path):
+    """read_file replaces bad bytes, so only a file that passes this may be written back."""
+    with open(path, "rb") as fh:
+        try:
+            fh.read().decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -1497,7 +1536,7 @@ def render_sarif(report):
         cat, sev, scope, title, fix, gate, fixable = RULES[f["rule"]]
         results.append({"ruleId": f["rule"], "level": "error" if sev == "high" else "warning" if sev == "medium" else "note",
                         "message": {"text": "%s. %s" % (title, fix)},
-                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": f["path"].replace(os.sep, "/").lstrip("./")},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": re.sub(r"^(?:\./)+", "", f["path"].replace(os.sep, "/"))},
                                                             "region": {"startLine": f["line"], "startColumn": f["column"]}}}]})
     sarif = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
              "runs": [{"tool": {"driver": {"name": "unbot", "version": VERSION, "informationUri": HOMEPAGE, "rules": rules}},
@@ -2599,6 +2638,11 @@ def cmd_humanize(args):
     cfg, _ = load_config(args.config)
     if not os.path.isfile(args.file):
         _die("unbot: no such file: %s" % args.file)
+    # Checked before any model work: refuse to overwrite a file that would lose bytes.
+    dest = args.out or (args.file if args.write else None)
+    if dest and not args.options and os.path.exists(dest) and os.path.samefile(dest, args.file) and not is_utf8(dest):
+        print("unbot humanize: warning: %s is not valid UTF-8; not written" % dest, file=sys.stderr)
+        return 1
     text = read_file(args.file)
     if args.apply:
         try:
@@ -2785,6 +2829,9 @@ def cmd_fix(args):
             continue
         new = apply_edits(doc.text, edits)
         if new == doc.text:
+            continue
+        if args.write and not is_utf8(path):
+            print("unbot fix: warning: %s is not valid UTF-8; not written" % path, file=sys.stderr)
             continue
         changed += 1
         total += len(edits)
