@@ -44,6 +44,10 @@ RULE_SAMPLES = {
     "HYP001": "Our dashboard gives you unparalleled visibility into costs.",
     "HYP002": "Experts agree that tabs beat spaces in every editor.",
     "HYP003": "We are one of the leading suppliers in the region.",
+    # added in 1.2
+    "RES008": "Search the d\u200bocs before you ask.",
+    "RES009": "Let me think through this carefully. The release is on Monday.",
+    "VOC008": "She couldn't help but laugh at the sign on the door.",
     # added in 1.1
     "RES005": "While specific details about her early career are limited, she likely studied in Paris.",
     "RES006": "The table below compares the three plans by price.",
@@ -568,6 +572,88 @@ class TestVerify(unittest.TestCase):
         self.assertEqual(data["result"], "pass")
         self.assertEqual(data["after"]["score"], 100)
 
+    def shifts(self, before, after):
+        r = unbot.run_verify(self.write("b.md", before + "\n"), self.write("a.md", after + "\n"), unbot.Config())
+        return [(x["kind"], x["change"], x["value"]) for x in r["meaning"]]
+
+    def test_meaning_shifts_are_listed_but_do_not_fail(self):
+        self.assertIn(("certainty", "lost", "may"), self.shifts("The migration may break old plugins.", "The migration breaks old plugins."))
+        self.assertIn(("negation", "lost", "not"), self.shifts("We did not lose any customer backups.", "We lost customer backups."))
+        self.assertIn(("limit", "lost", "only"), self.shifts("Only admins can see the billing page.", "Admins can see the billing page."))
+        self.assertIn(("negation", "added", "can't"), self.shifts("Admins can see the billing page.", "Admins can't see the billing page."))
+        code, out, _ = run_cli("verify", os.path.join(self.d, "b.md"), os.path.join(self.d, "a.md"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Meaning", out)
+
+    def test_meaning_ignores_rewording_and_dropped_contrasts(self):
+        self.assertEqual(self.shifts("We checked the logs. We restarted the worker.", "We checked the logs, then restarted the worker."), [])
+        self.assertEqual(self.shifts("It's not just a faster build tool, it's saving teams hours.", "The faster build tool is saving teams hours."), [])
+
+
+class TestInvisible(unittest.TestCase):
+    def fixed(self, text):
+        d = unbot.Doc("a.md", text, "md")
+        return unbot.apply_edits(text, unbot.plan_fixes(d, unbot.Config()))
+
+    def test_fix_removes_them_and_changes_nothing_visible(self):
+        out = self.fixed("Search\u200b the do\u00adcs\u2060 first.\n")
+        self.assertIn("Search the docs first.", out[0] if isinstance(out, tuple) else out)
+
+    def test_scripts_emoji_and_code_are_left_alone(self):
+        for text in ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645\u200f\n",
+                     "Our \U0001F468\u200d\U0001F469\u200d\U0001F467 plan starts Monday.\n",
+                     "Run `a\u200bb` now.\n", "\ufeffHello there.\n"):
+            d = unbot.Doc("a.md", text, "md")
+            self.assertEqual([f for f in unbot.audit_doc(d, unbot.Config()) if f["rule"] == "RES008"], [], ascii(text))
+
+
+class TestCompare(unittest.TestCase):
+    AI = ("The platform serves as a comprehensive solution for modern organizations, enabling teams to streamline collaboration. "
+          "Its implementation delivers measurable improvements across departments, reducing operational complexity significantly. "
+          "Additionally, the integration supports security, scalability, and performance, ensuring long-term organizational resilience. "
+          "Continuous optimization strengthens stakeholder engagement, creating opportunities for sustainable development. ") * 3
+    HUMAN = ("I got the thing working on Tuesday. It took me most of the weekend and a couple of late nights before that, because the "
+             "wiring in the garage is older than I am and nobody ever wrote down which switch goes to what. So I made a map. "
+             "My neighbour came over and said I was mad to do it myself, and he's probably right, but he also wanted to know what it "
+             "cost. Not much. ") * 3
+
+    def off(self, text, genre="personal"):
+        return {r["trait"] for r in unbot.compare_human(unbot.human_traits([("a.md", text)]), genre) if r["status"] == "off"}
+
+    def test_ai_draft_is_off_and_human_text_is_not(self):
+        self.assertTrue({"long_words", "abstract_nouns", "ing_tails", "plain_verbs", "sentence_variation"} <= self.off(self.AI))
+        self.assertEqual(self.off(self.HUMAN), set())
+
+    def test_every_genre_covers_every_trait_in_order(self):
+        for genre, ranges in unbot.HUMAN_RANGES.items():
+            self.assertEqual(set(ranges), {t[0] for t in unbot.HUMAN_TRAITS}, genre)
+            for lo, mid, hi, _ in ranges.values():
+                self.assertTrue(lo <= mid <= hi)
+
+    def test_command(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "a.md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self.AI)
+            code, out, _ = run_cli("compare", path, "--genre", "news", "--format", "json")
+            self.assertEqual(code, 0)
+            self.assertGreaterEqual(json.loads(out)["off"], 3)
+            self.assertIn("8 in 10 people", run_cli("compare", path)[1])
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("Too short.")
+            self.assertEqual(run_cli("compare", path)[0], 2)
+        finally:
+            shutil.rmtree(d)
+
+    def test_doc_rules_from_the_comparison(self):
+        filler = "The crew met at six and went through the list of jobs one at a time before anyone touched a tool. " * 20
+        tails = ("The new desk opened in May, making it easier to find help. " "Two people run it, allowing the others to rest. "
+                 "They log each call, giving us a record. " "Notes go in one place, helping the night team. ")
+        self.assertIn("STR010", rules_in(filler + tails))
+        self.assertNotIn("STR010", rules_in(filler))
+        self.assertIn("STR011", rules_in(filler + "Together we can build a brighter future for the whole team."))
+
 
 class TestVoice(unittest.TestCase):
     def test_profile(self):
@@ -695,6 +781,150 @@ class TestConfigFiles(unittest.TestCase):
         self.assertIn("config not found", err)
         code, _, err = self.run_in("audit", "a.md", "--config", "empty.json", config="", name="empty.json")
         self.assertEqual(code, 0, err)
+
+
+class FakeModel:
+    """Stands in for a base model: returns scripted candidates in order."""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.prompts = []
+
+    def complete(self, prompt, n, temperature, max_tokens, stop, seed=0):
+        self.prompts.append(prompt)
+        out, self.outputs = self.outputs[:n], self.outputs[n:]
+        return out + [""] * (n - len(out))
+
+
+class TestHumanize(unittest.TestCase):
+    CFG = unbot.Config()
+
+    def check(self, src, cand):
+        return unbot.check_candidate(src, cand, set(), self.CFG)
+
+    def test_protect_and_restore(self):
+        text = "See [the docs](https://a.example/d) and run `make test` at https://b.example now."
+        prot, saved = unbot._protect(text)
+        self.assertEqual(prot, "See [[1]] and run [[2]] at [[3]] now.")
+        self.assertEqual(unbot._restore(prot, saved), text)
+
+    def test_candidate_rules(self):
+        src = "Last spring Acme cut build times from 14 minutes to 6 for 1,200 teams."
+        self.assertTrue(self.check(src, "Build times at Acme went from 14 minutes to 6 for 1,200 teams last spring.")[0])
+        self.assertIn("dropped number", self.check(src, "Last spring Acme cut build times from 14 minutes for 1,200 teams.")[2])
+        self.assertIn("added number", self.check(src, "Last spring Acme cut build times from 14 minutes to 6 for 1,200 teams in 2024.")[2])
+        self.assertIn("dropped name", self.check(src, "Build times went from 14 minutes to 6 for 1,200 teams last spring.")[2])
+        self.assertIn("added name", self.check(src, "Last spring Acme, backed by Google, cut build times from 14 to 6 minutes for 1,200 teams.")[2])
+        self.assertIn("barely changed", self.check(src, src)[2])
+
+    def test_rejects_drift_dashes_tells_and_lost_placeholders(self):
+        src = "It reviews pull requests on [[1]] and suggests fixes you can apply in one click."
+        self.assertIn("lost or repeated", self.check(src, "It reviews pull requests and suggests fixes you can apply in one click.")[2])
+        self.assertIn("meaning drifted", self.check(src, "It reviews pull requests on [[1]], fixes typos, writes tests, and helps you deploy apps.")[2])
+        self.assertIn("added a dash", self.check(src, "On [[1]] it reviews pull requests " + DASH + " and suggests one-click fixes.")[2])
+        self.assertIn("added a tell", self.check(src, "It seamlessly reviews pull requests on [[1]] and suggests fixes you apply in one click.")[2])
+
+    def test_negation_certainty_and_word_endings(self):
+        src = "The importer does not delete old records, so a second run may create duplicates."
+        self.assertIn("lost a negation", self.check(src, "The importer deletes old records, and running it a second time may create duplicates.")[2])
+        self.assertIn("how certain", self.check(src, "Old records aren't deleted by the importer, so a second run creates duplicates.")[2])
+        self.assertTrue(self.check(src, "A second run may create duplicates, since the importer doesn't delete old records.")[0])
+        self.assertEqual(unbot._content_words("suggests fixes"), unbot._content_words("suggesting a fix"))
+        self.assertEqual(unbot._content_words("trusted links"), unbot._content_words("trust the link"))
+
+    def test_humanize_text_rewrites_and_keeps(self):
+        text = ("# Title\n\nAcme cut build times from 14 minutes to 6 in March.\n\n"
+                "```\nmake test\n```\n\nSee [the docs](https://a.example/docs) for setup steps on Linux.\n")
+        model = FakeModel([
+            "Acme cut build times to 6 minutes in March.",                      # dropped 14: rejected
+            "In March Acme got build times down from 14 minutes to 6.",         # good
+        ] + [""] * 4 + ["Setup steps for Linux are in [[1]]."] + [""] * 20)
+        out, report = unbot.humanize_text(text, model, self.CFG, candidates=6)
+        self.assertIn("In March Acme got build times down from 14 minutes to 6.", out)
+        self.assertIn("Setup steps for Linux are in [the docs](https://a.example/docs).", out)
+        self.assertIn("```\nmake test\n```", out)
+        self.assertTrue(out.startswith("# Title\n\n"))
+        self.assertEqual([r["status"] for r in report], ["rewritten", "rewritten"])
+        self.assertIn("Rewrite:", model.prompts[0])
+        self.assertNotIn("https://a.example", "".join(model.prompts))
+
+    def test_options_are_collected_and_applied(self):
+        text = "# T\n\nAcme cut build times from 14 minutes to 6 in March.\n\nLinks are in the first comment below this post.\n"
+        good = ["In March Acme got build times down from 14 minutes to 6.", "Build times at Acme fell in March, 14 minutes to 6."]
+        _, report = unbot.humanize_text(text, FakeModel(good + [""] * 60), self.CFG, candidates=2, want=4)
+        self.assertEqual(sorted(report[0]["options"]), sorted(good))
+        self.assertEqual(report[1]["options"], [])
+        data = {"paragraphs": [dict(r, pick=1 if r["options"] else 0) for r in report]}
+        data["paragraphs"][0]["pick"] = 2
+        self.assertEqual(unbot.apply_options(text, data), text.replace(report[0]["before"], report[0]["options"][1]))
+        data["paragraphs"][0]["pick"] = 3
+        with self.assertRaises(unbot.HumanizeError):
+            unbot.apply_options(text, data)
+        with self.assertRaises(unbot.HumanizeError):
+            unbot.apply_options("Something else.\n", data)
+
+    def test_apply_from_the_command_line(self):
+        d = tempfile.mkdtemp()
+        try:
+            f, o, out = (os.path.join(d, n) for n in ("a.md", "o.json", "out.md"))
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write("Acme cut build times from 14 minutes to 6.\n")
+            with open(o, "w", encoding="utf-8") as fh:
+                json.dump({"paragraphs": [{"before": "Acme cut build times from 14 minutes to 6.", "pick": 1,
+                                           "options": ["Builds at Acme take 6 minutes, down from 14."]}]}, fh)
+            code, _, err = run_cli("humanize", f, "--apply", o, "--out", out)
+            self.assertEqual(code, 0, err)
+            with open(out, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "Builds at Acme take 6 minutes, down from 14.\n")
+            with open(o, "w", encoding="utf-8") as fh:
+                fh.write("[]")
+            self.assertEqual(run_cli("humanize", f, "--apply", o)[0], 2)
+        finally:
+            shutil.rmtree(d)
+
+    def test_paragraph_kept_when_no_candidate_passes(self):
+        text = "Acme cut build times from 14 minutes to 6 in March.\n"
+        out, report = unbot.humanize_text(text, FakeModel([]), self.CFG, candidates=3)
+        self.assertEqual(out, text)
+        self.assertEqual(report[0]["status"], "kept")
+
+    def test_list_items_keep_their_marker(self):
+        text = "- Acme cut build times from 14 minutes to 6 in March.\n"
+        out, _ = unbot.humanize_text(text, FakeModel(["In March Acme got build times down from 14 minutes to 6."]),
+                                     self.CFG, candidates=1)
+        self.assertEqual(out, "- In March Acme got build times down from 14 minutes to 6.\n")
+
+    def test_keep_protects_lowercase_names(self):
+        text = "The tool is unbot and it checks 3 kinds of writing for patterns.\n"
+        cand = "This tool checks 3 kinds of writing and looks for the patterns in them."
+        out, report = unbot.humanize_text(text, FakeModel([cand] * 3), self.CFG, candidates=1, keep=["unbot"])
+        self.assertEqual(report[0]["status"], "kept")
+        self.assertIn("dropped name unbot", report[0]["reason"])
+
+    def test_author_sample_goes_into_the_prompt(self):
+        model = FakeModel([])
+        sample = "I ship small things and I write about them on weekends, mostly late at night with too much coffee."
+        unbot.humanize_text("Acme cut build times from 14 minutes to 6 in March.\n", model, self.CFG, 1, sample_text=sample)
+        self.assertIn("too much coffee", model.prompts[0])
+
+    def test_run_check_reads_the_last_number(self):
+        cmd = '%s -c "import sys; t=sys.stdin.read(); print(\'ai score:\', len(t))"' % sys.executable
+        self.assertEqual(unbot.run_check(cmd, "abcd"), 4.0)
+        with self.assertRaises(unbot.HumanizeError):
+            unbot.run_check('%s -c "print(\'no score\')"' % sys.executable, "x")
+
+    def test_cli_explains_a_missing_server(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "a.md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("Acme cut build times from 14 minutes to 6 in March.\n")
+            code, out, err = run_cli("humanize", path, "--url", "http://127.0.0.1:9", "--quiet")
+            self.assertEqual(code, 2)
+            self.assertIn("can't reach", err)
+            self.assertIn("ollama pull", err)
+        finally:
+            shutil.rmtree(d)
 
 
 class TestOwnDocs(unittest.TestCase):
