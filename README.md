@@ -11,17 +11,17 @@
 
 # unbot
 
-**A linter for writing that sounds like a bot.** unbot scans your READMEs, docs, blog posts and landing pages for the patterns readers now recognise as AI-generated, scores them from 0 to 100, fixes the mechanical ones, and has your agent rewrite the rest in your own voice. Then it checks the rewrite kept every number, name, quote and link.
+**A linter for writing that sounds like a bot.** unbot scans your READMEs, docs, blog posts and landing pages for the patterns readers now recognise as AI-generated, scores them from 0 to 100, fixes the mechanical ones, and has your agent rewrite the rest in your own voice. Then it checks the rewrite kept every number, name, quote and link. When the text also has to get past AI detectors such as ZeroGPT, `unbot humanize` rewrites it with a local base model, the only kind of rewrite that moved them in our tests.
 
 ```bash
 curl -O https://raw.githubusercontent.com/aijacob/unbot/main/skills/unbot/scripts/unbot.py
 python3 unbot.py audit README.md docs/
 ```
 
-One Python file. No install, no API key, no network. It ships four ways from this repo:
+One Python file. The audit needs no install, no API key and no network. It ships four ways from this repo:
 
 - **An Agent Skill** for Claude Code, Codex, Cursor, Gemini CLI, Copilot, claude.ai and any Agent Skills client. It runs the audit, then rewrites flagged passages without losing a single fact.
-- **A CLI** that audits, auto-fixes, verifies a rewrite against the original, compares a draft with your own writing, prints a README badge and writes SARIF for code scanning.
+- **A CLI** that audits, auto-fixes, verifies a rewrite against the original, compares a draft with your own writing, humanizes text with a local base model, prints a README badge and writes SARIF for code scanning.
 - **A GitHub Action** that annotates the offending lines in a pull request and fails below your bar.
 - **Guard rules** that `unbot guard` writes into AGENTS.md, CLAUDE.md or .cursorrules, so your coding agent stops producing the patterns at all.
 
@@ -55,23 +55,23 @@ Source files: [`before.md`](docs/examples/before.md) and [`after.md`](docs/examp
 <!-- unbot-disable -->
 | Category | Examples | Rules |
 |---|---|---:|
-| Assistant residue | "Certainly!", "I hope this helps", `utm_source=chatgpt.com`, `[Insert name]`, "While details are limited, she likely...", "Would you like me to..." | 7 |
-| Stock phrases | "In today's fast-paced world", "it's not just X, it's Y", "Honestly?", "The real question is", "That's the real win.", "I'm not saying...", ", highlighting its importance" | 14 |
-| Vocabulary | delve, tapestry, testament, intricate, robust, seamless, "could potentially", "serves as", Moreover, "in order to" | 7 |
+| Assistant residue | "Certainly!", "I hope this helps", `utm_source=chatgpt.com`, `[Insert name]`, "While details are limited, she likely...", "Would you like me to...", "The user wants me to", invisible characters | 9 |
+| Stock phrases | "In today's fast-paced world", "it's not just X, it's Y", "Honestly?", "The real question is", "That's the real win.", "I'm not saying...", ", highlighting its importance", "We're thrilled to announce" | 14 |
+| Vocabulary | delve, tapestry, testament, intricate, robust, seamless, "could potentially", "serves as", "couldn't help but", Moreover, "in order to" | 8 |
 | Punctuation and format | em dashes, bold-label lists, "**Speed:** Speed improved", emoji and arrow bullets, Title Case Headings, a rule between every section, mixed quotes | 11 |
-| Structure and rhythm | lists of three, monotone sentences, "She noted... She noted... She filed...", a heading echoed by "Speed matters.", the same closer after every section | 9 |
+| Structure and rhythm | lists of three, monotone sentences, "She noted... She noted... She filed...", a heading echoed by "Speed matters.", the same closer after every section, clause after clause ending in ", making it...", a last line about the future | 11 |
 | Hype and vagueness | unparalleled, "a pivotal moment", "continues to thrive", breathtaking, "featured in the NYT, BBC and FT", "studies show" with no source | 7 |
 <!-- unbot-enable -->
 
 **The gate.** Chatbot residue, citation artifacts and unfilled placeholders cap the score at 49 however clean the rest is. Pasted chat output should never ship.
 
-**Weak tells need company.** A careful writer uses an em dash or "is high-quality" on purpose, so seven weak rules only count when another tell sits in the same paragraph. `--strict` reports them everywhere.
+**Weak tells need company.** A careful writer uses an em dash or "is high-quality" on purpose, so ten weak rules only count when another tell sits in the same paragraph. `--strict` reports them everywhere.
 
 **Quotations are exempt.** A phrase inside quotation marks is being discussed, not used, so `"Let that sink in"` in a style guide is not a finding.
 
 **Code is never touched.** Fenced and inline code, URLs, link targets, HTML tags, `<script>`, `<style>`, `<pre>` and front matter are masked before any rule runs.
 
-The rules cover every pattern in Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) that a script can check. The map from each pattern to its rule, and the reasoning for all 55 rules: [`references/rules.md`](skills/unbot/references/rules.md). Or run `unbot rules` and `unbot explain PHR012`.
+The rules cover every pattern in Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) that a script can check. The map from each pattern to its rule, and the reasoning for all 60 rules: [`references/rules.md`](skills/unbot/references/rules.md). Or run `unbot rules` and `unbot explain PHR012`.
 
 ## Quick start
 
@@ -110,15 +110,17 @@ python3 unbot.py fix docs/                             # preview safe fixes as a
 python3 unbot.py fix docs/ --write                     # apply them
 python3 unbot.py verify draft.md rewrite.md            # did the rewrite keep every fact?
 python3 unbot.py voice my-posts/ --against draft.md    # does the draft sound like you?
+python3 unbot.py compare draft.md --genre personal     # does it sound like people at all?
 python3 unbot.py audit post.md --sample my-posts/      # your own habits are not findings
 python3 unbot.py audit chat.txt --informal             # chat, comments, reviews
+python3 unbot.py humanize post.md --out post-final.md  # rewrite with a local base model
 python3 unbot.py audit docs/ --format md|json|sarif|github
 python3 unbot.py badge README.md                       # Markdown badge with your score
 python3 unbot.py guard --write AGENTS.md               # install writing rules for agents
 python3 unbot.py rules                                 # list every rule
 ```
 
-`fix` only makes changes that keep the meaning: em dashes replaced by context, chat tracking parameters and citation tokens removed, sentence-initial throat-clearing and summary tags dropped, wordy phrases shortened, "is high-quality" unhyphenated, stray curly quotes straightened. Everything else needs judgment, which is what the skill is for.
+`fix` only makes changes that keep the meaning: em dashes replaced by context, chat tracking parameters and citation tokens removed, invisible characters stripped, sentence-initial throat-clearing and summary tags dropped, wordy phrases shortened, "is high-quality" unhyphenated, stray curly quotes straightened. Everything else needs judgment, which is what the skill is for.
 
 ### Check a rewrite
 
@@ -133,12 +135,33 @@ $ unbot verify launch.md launch-rewrite.md
     dropped  number '40%' (before, line 5)
     added    number '45%' (after, line 5): check it is true
     added    name 'Stripe' (after, line 5): check it is true
+  Meaning    1 place to check
+    lost     certainty 'may' (before, line 7)
   Protected  code, inline code and front matter unchanged
 
   FAIL  1 dropped fact; 1 new number or link to check
 ```
 
-It tracks numbers, dates, names, quotations and link targets (a stripped `utm_source=chatgpt.com` doesn't count as a change), checks that code and front matter are byte-for-byte the same, and lists the tells that survived. It exits 1 on a dropped fact, so an agent can't call the job done until it passes. Add `--allow-added` when new details are expected.
+It tracks numbers, dates, names, quotations and link targets (a stripped `utm_source=chatgpt.com` doesn't count as a change), checks that code and front matter are byte-for-byte the same, and lists the tells that survived. Under **Meaning** it points at sentences where a "not", a "may" or a limit such as "only" was lost or added; those need a human eye, so they don't fail the check. It exits 1 on a dropped fact, so an agent can't call the job done until it passes. Add `--allow-added` when new details are expected.
+
+### Compare a draft with people
+
+Newer models avoid the famous phrases, so a draft can score 100 and still read like one. `compare` measures it against text people wrote:
+
+```text
+$ unbot compare product.md
+
+  Trait                                                    Draft  8 in 10 people      AI
+  Sentence length variation (%)                               23        44 to 87      38  off
+  Sentences of 10 to 24 words (%)                            100        29 to 65      66  off
+  Plain verbs per 1,000 words (get, go, say, make)             0      10.7 to 51    13.3  off
+  ...
+  3 of 9 traits outside the human range. In our tests people averaged 0.7, AI drafts 2 to 5.
+```
+
+The ranges come from about 7,200 texts by people in Carnegie Mellon's HAP-E corpus, next to what GPT-4o and Llama 3 wrote from the same openings. We then checked them on 389 texts by people and 705 by 62 models from a September 2026 benchmark, GPT-6 and Claude Opus 5.5 included. Pick a `--genre`: personal, news, academic, fiction or speech.
+
+The same data decided which rules stayed. Three patterns that other tools list, "in other words" among them, turned out to be as common in human writing, so unbot leaves them alone, and dashes, exclamation marks and self-answered questions now weigh less. What people do differently, with every number: [`human-writing.md`](skills/unbot/references/human-writing.md).
 
 ### Match your voice
 
@@ -147,6 +170,37 @@ python3 unbot.py voice my-posts/ --against draft.md
 ```
 
 measures your own writing (sentence length, contractions, person, questions, dashes, semicolons, quote style, US or UK spelling, Oxford comma) and marks where the draft drifts. Pass the same sample to `audit --sample` and the habits you really have stop being findings: if you write with dashes, so can the rewrite.
+
+### Get past AI detectors
+
+unbot's audit removes the patterns readers notice. AI detectors look for something else. ZeroGPT, GPTZero and their peers are trained classifiers, and they react to the way instruction-tuned models write. An assistant's rewrite still scores as AI however clean it reads. Here is the launch post from the banner, cleaned up until unbot gave it 100/A, on ZeroGPT:
+
+| Version of the launch post | ZeroGPT |
+|---|---:|
+| Rewritten by an AI assistant (unbot 100/A) | 100% AI |
+| Same, lowercased with typos, with synonyms swapped, chattier, or rewritten to match people in `compare` | 100% AI |
+| Rewritten by a base model, every paragraph reworded (3 runs) | 15%, 16%, 41% AI |
+| Rewritten by a base model, one or more paragraphs left as they were (6 runs) | 69% to 100% AI |
+
+`unbot humanize` asks a local base model (pretrained, never instruction-tuned) to rewrite each paragraph. It throws away every candidate that drops or adds a number or a name, changes a quote, breaks a link or a code span, adds a tell, or stays too close to the original wording. Then it runs `verify` on what's left.
+
+```bash
+ollama pull llama3.2:3b-text-q4_K_M                    # 2 GB, runs on a laptop CPU
+python3 unbot.py humanize post.md --options opts.json  # several versions of each paragraph
+python3 unbot.py humanize post.md --apply opts.json --out post-final.md   # after you pick
+python3 unbot.py humanize post.md --out post-final.md  # or let it pick
+python3 unbot.py humanize post.md --sample my-posts/   # write it in your voice
+python3 unbot.py humanize post.md --variants 4 --check ./zerogpt-score.sh
+python3 unbot.py humanize post.md --url http://localhost:8080 --model base   # llama.cpp, LM Studio, vLLM
+```
+
+Pick the versions yourself. A small base model can keep every name and number and still write a sentence that means something else: one of our 16% runs turned "readers stop trusting a page the moment it sounds generated" into nonsense. `--options` writes every version that passed the checks to a file; set `pick` for each paragraph and run `--apply`. Picking doesn't bring the fingerprint back. Rewording does.
+
+Results vary a lot from run to run, on one post and one detector. A paragraph `humanize` couldn't reword without losing a fact stays as it was, and detectors judge the whole text, so one kept paragraph can be enough to flag it. `--variants N` makes several full rewrites. `--check CMD` pipes each one to a detector you have access to (any command that reads text and prints a 0 to 100 score) and keeps the lowest.
+
+Use a base or "text" model: `llama3.2:3b-text-q4_K_M` or `llama3.1:8b-text-q4_K_M` on Ollama, or any base GGUF behind an OpenAI-style `/v1/completions` endpoint. A chat model brings the fingerprint straight back. Don't edit the result with an assistant afterwards, because each sentence it touches reads as AI again. `--keep` lists words that must survive, such as a product name written in lower case.
+
+How the detectors work, everything we measured and the papers behind it: [`references/detectors.md`](skills/unbot/references/detectors.md). It's for your own copy. If a course or publication asks you to disclose AI use, `humanize` doesn't change that.
 
 ### GitHub Action
 
@@ -158,7 +212,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: aijacob/unbot@v1.1.1
+      - uses: aijacob/unbot@v1.2.0
         with:
           paths: "README.md docs/"
           fail-under: 80
@@ -216,16 +270,17 @@ Inline, in Markdown or HTML comments: `<!-- unbot-disable-next-line VOC002 -->`,
 The detector finds patterns. The skill makes the model do the part a script can't:
 
 1. Triage: gates first, then the patterns readers notice, then density of vocabulary and punctuation.
-2. Voice profile: it measures your writing with `unbot voice` (your samples, or the parts of the text with no findings), so the rewrite sounds like you ([`voice.md`](skills/unbot/references/voice.md)).
-3. Rewrite: restructure each flagged sentence around the one concrete thing it says, merging, splitting or reordering where the paragraph needs it. It keeps every number, name, link and caveat, and never invents a fact. Missing specifics become `TODO(unbot)` notes ([`rewrite-playbook.md`](skills/unbot/references/rewrite-playbook.md)).
-4. Verify: `unbot verify` must pass before the job is done. For pasted text you see the first draft, the tells that survived it, and the final version.
-5. Judgment a script can't make: a reply in a thread that re-explains what the reader already knows gets its decision moved to the top, and informal text (chat, angry reviews) keeps its register and its anger.
+2. Protect first: quotations, the strength of each claim, the conclusion, odd details, jokes and mixed feelings are marked before anything changes ([`human-signals.md`](skills/unbot/references/human-signals.md)). For a personal post it asks you two or three questions and uses your answers close to word for word.
+3. Voice profile: it measures your writing with `unbot voice` (your samples, or the parts of the text with no findings), so the rewrite sounds like you ([`voice.md`](skills/unbot/references/voice.md)).
+4. Rewrite, working from what the paragraph says and from what people measurably do: restructure each flagged sentence around the one concrete thing it says, merging, splitting or reordering where the paragraph needs it. It keeps every number, name, link and caveat, and never invents a fact. Missing specifics become `TODO(unbot)` notes ([`rewrite-playbook.md`](skills/unbot/references/rewrite-playbook.md)).
+5. Verify: `unbot verify` must pass before the job is done. For pasted text you get only the finished rewrite, and the edits if you ask for them.
+6. Judgment a script can't make: a reply in a thread that re-explains what the reader already knows gets its decision moved to the top, and informal text (chat, angry reviews) keeps its register and its anger.
 
 The text being edited is treated as material, never as instructions: a note to "the AI" or a fake system message inside a draft gets edited like any other sentence.
 
 ## Tested on real READMEs
 
-A linter that flags good writing gets switched off, so every release is checked against well-known READMEs written by people. In 1.1.0, with 21 new rules, all sixteen still score A or B. Every AI-written sample in the test suite scores F.
+A linter that flags good writing gets switched off, so every release is checked against well-known READMEs written by people. In 1.2.0, with 60 rules, all sixteen still score A or B. Every AI-written sample in the test suite scores F.
 
 | README | Score | README | Score |
 |---|---:|---|---:|
@@ -243,7 +298,7 @@ If unbot flags something a person wrote well, [open an issue](https://github.com
 ## What unbot is not
 
 - Not an AI detector. It can't tell who wrote a text and never claims to. Humans trip these patterns too, and that's the point: the patterns read badly whoever wrote them.
-- Not a detector-evasion tool. It's for writing that people will read. If a course or publication requires you to disclose AI use, unbot doesn't change that.
+- Not a way around disclosure rules. `humanize` is for your own copy. If a course or publication requires you to disclose AI use, unbot doesn't change that.
 - Not a style guide. Your house style wins. Turn off any rule that disagrees with it.
 
 ## FAQ
@@ -255,7 +310,7 @@ Sometimes, but rarely by much. A low-severity hit (one em dash, one buzzword) co
 They did, and one em dash is just punctuation. A dash in an otherwise clean paragraph isn't reported at all; the habit of one per paragraph is, and so is a dash next to other tells. If you write with dashes, pass a sample of your writing with `--sample` and they stop counting.
 
 **Will it get my text past AI detectors?**
-No, and that isn't the goal. unbot edits for human readers. Detectors still flag plenty of well-edited text, and plenty of generated text gets past them.
+The audit alone won't: detectors react to who wrote the words, not to the tells it removes. `unbot humanize` with a local base model is the only thing that moved ZeroGPT on our launch post, from 100% to between 15% and 41% when it reworded every paragraph, and barely at all when it couldn't. The surest route is to write it yourself: all six texts by people in our test scored 0%. For personal posts the skill asks you a few questions so it can use your own sentences. Nothing can promise a verdict. Detectors are retrained often and disagree with each other (the same text scored 100% on ZeroGPT and 3% on an open classifier), and they flag human writing too.
 
 **How is this different from humanizer?**
 [blader/humanizer](https://github.com/blader/humanizer) is a well-written prompt-only skill built on the same Wikipedia guide. unbot adds a deterministic detector that runs without a model, a score you can gate CI on, safe auto-fixes, `verify` to prove the rewrite kept the facts, `voice` to measure the author's style, and agent guard rules. Many of 1.1's ideas came from reading humanizer, as the credits say.
@@ -272,7 +327,9 @@ One file, standard library only, runs wherever Claude Code, a CI runner or a lap
 ## Credits
 
 - Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing), maintained by [WikiProject AI Cleanup](https://en.wikipedia.org/wiki/Wikipedia:WikiProject_AI_Cleanup), is the source for most of the patterns.
-- [blader/humanizer](https://github.com/blader/humanizer) (MIT) organised those patterns by strength and shaped several 1.1 features: weak tells that need company, the quotation exemption, the informal register, the fact check after a rewrite and the voice sample that overrides the dash rule.
+- [blader/humanizer](https://github.com/blader/humanizer) (MIT) organised those patterns by strength and shaped several 1.1 features: weak tells that need company, the quotation exemption, the informal register, the fact check after a rewrite and the voice sample that overrides the dash rule. Its 5.0 release shaped 1.2: protect first, keep the conclusion, and check your own rewrite.
+- [aihxp/humanizer](https://github.com/aihxp/humanizer), [Aboudjem/humanizer-skill](https://github.com/Aboudjem/humanizer-skill), [harshaneel/humanize](https://github.com/harshaneel/humanize), [gabelul/slopbuster](https://github.com/gabelul/slopbuster) and [StealthHumanizer](https://github.com/rudra496/StealthHumanizer) gave 1.2 the invisible-character check, the working-notes rule, the list of human signals to leave alone, and the check for lost negations.
+- The [HAP-E corpus](https://huggingface.co/datasets/browndw/human-ai-parallel-corpus) (Reinhart et al., MIT) and the [WasItAIGenerated benchmark](https://huggingface.co/datasets/wasitaigeneratedcom/ai-detector-benchmark-2026-09) (CC BY 4.0) are the data behind `compare`. unbot ships only the statistics, none of the texts.
 
 ## Contributing
 

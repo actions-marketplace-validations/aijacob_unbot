@@ -26,8 +26,10 @@ import os
 import re
 import statistics
 import sys
+import urllib.error
+import urllib.request
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 HOMEPAGE = "https://github.com/aijacob/unbot"
 
 DEFAULT_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".html", ".htm")
@@ -71,6 +73,10 @@ RULES = {
                "Cut \"The table below compares\" and \"compiled from various sources\". Describe the subject; the reader can see the table.", False, False),
     "RES007": ("RES", "medium", "hit", "Chatbot offer to do more",
                "Delete \"Would you like me to...\" and \"I can also...\" offers. The text should stand on its own.", False, False),
+    "RES008": ("RES", "low", "hit", "Invisible characters",
+               "Remove zero-width spaces, soft hyphens and stray direction marks. They come from copy-paste, prove nothing about who wrote it, and break search. `unbot fix` does this.", False, True),
+    "RES009": ("RES", "medium", "hit", "Working notes left in the text",
+               "Delete \"Let me think through this\" and \"Step 1: Analyze the request\". Keep the conclusion.", False, False),
     "PHR001": ("PHR", "medium", "hit", "\"Not X, but Y\" contrast template",
                "State Y directly. If the contrast matters, give the evidence that X is wrong.", False, False),
     "PHR002": ("PHR", "medium", "hit", "Throat-clearing before the point",
@@ -113,9 +119,11 @@ RULES = {
                "Keep one qualifier the source supports: \"may\", not \"could potentially\".", False, False),
     "VOC007": ("VOC", "low", "hit", "Avoids \"is\" and \"has\"",
                "\"Serves as\", \"functions as\" and \"operates as\" usually mean \"is\". Use it.", False, False),
+    "VOC008": ("VOC", "low", "hit", "Stock literary phrase",
+               "\"Couldn't help but\", \"a sense of\", \"palpable\", \"the weight of\". Say what you saw or felt.", False, False),
     "PUN001": ("PUN", "low", "hit", "Em dash",
                "Use a comma, a colon, parentheses or two sentences. `unbot fix` picks one by context.", False, True),
-    "PUN002": ("PUN", "medium", "doc", "Em dash habit",
+    "PUN002": ("PUN", "low", "doc", "Em dash habit",
                "More than 5 dashes per 1,000 words reads as generated. Rewrite most of them.", False, False),
     "PUN003": ("PUN", "medium", "doc", "Bold-label bullet lists",
                "Most list items open with a bold label and a colon. Write some as sentences or use a table.", False, False),
@@ -153,6 +161,10 @@ RULES = {
                "\"## Performance\" then \"Speed matters.\" Let the heading do the work and start with the content.", False, False),
     "STR009": ("STR", "medium", "doc", "Same closing line repeated",
                "The same short line closes several sections. Say it once, or not at all.", False, False),
+    "STR010": ("STR", "medium", "doc", "Trailing \", ...ing\" habit",
+               "Clause after clause ends in \", making it...\" or \", allowing...\". Give each one its own sentence, or cut it.", False, False),
+    "STR011": ("STR", "low", "doc", "Uplifting last line",
+               "The text ends on hope, a journey or a legacy. End on the last fact, or on what the reader should do.", False, False),
     "HYP001": ("HYP", "low", "hit", "Hype adjective",
                "Replace with the measurable claim: unparalleled, world-class and effortless prove nothing.", False, False),
     "HYP002": ("HYP", "low", "hit", "Unsourced appeal to authority",
@@ -172,10 +184,11 @@ RULES = {
 # Weak alone: a careful writer uses these on purpose. They count only when a
 # stronger tell sits in the same paragraph (or, for file-level rules, the same
 # file). `--strict` or "strict": true reports them everywhere.
-WEAK_RULES = {"PUN001", "PUN008", "PUN011", "VOC006", "HYP007", "RES006", "PHR014"}
-# Rules added in 1.1. A hit that overlaps an older rule's hit is not counted twice.
+WEAK_RULES = {"PUN001", "PUN008", "PUN011", "VOC006", "HYP007", "RES006", "PHR014",
+              "PHR009", "STR007", "PUN007"}
+# Rules added in 1.1 and later. A hit that overlaps an older rule's hit is not counted twice.
 LATE_RULES = {"RES005", "RES006", "RES007", "PHR010", "PHR011", "PHR012", "PHR013", "PHR014",
-              "VOC006", "VOC007", "HYP004", "HYP005", "HYP006", "HYP007"}
+              "VOC006", "VOC007", "HYP004", "HYP005", "HYP006", "HYP007", "RES009", "VOC008"}
 # Hits inside a quotation are the writer discussing a phrase, not using it.
 QUOTE_EXEMPT = {"RES002", "RES003"}
 
@@ -230,7 +243,7 @@ HIT_PATTERNS = {
     "PHR005": [_rx(
         r"\blet that sink in\b|\bhere" + AP + r"s the (?:thing|kicker|catch|deal|truth|twist)\b|\bthe best part\?|\bread that again\b"
         r"|\bhot take:|\bspoiler(?: alert)?:|\bno fluff\b|\btrust me[,.]|\bthis changes everything\b|\bi" + AP + r"ll say it (?:again|louder)\b"
-        r"|\bplot twist:|\b(?:and|but) here" + AP + r"s (?:why|what|how|the twist)\b|\bstop scrolling\b|\bthis is (?:huge|massive)\b")],
+        r"|\bplot twist:|\b(?:and|but) here" + AP + r"s (?:why|what|how|the twist)\b|\bstop scrolling\b|\bsound familiar\?|\bthis is (?:huge|massive)\b")],
     "PHR006": [_rx(
         r"\bplays? an? (?:crucial|pivotal|vital|key|significant|critical|important|essential|integral|central) role\b"
         r"|\bserves? as an? (?:testament|reminder|cornerstone|catalyst|beacon|foundation|powerful)\b|\bstands? as an? \w+"
@@ -310,6 +323,7 @@ HIT_PATTERNS = {
         r"|\b(?:that|this) (?:distinction|difference|detail|nuance) matters\b"
         r"|\bthis (?:shows|proves|demonstrates|illustrates) (?:the (?:importance|power|value|need)|how (?:important|powerful|much))\b"
         r"|\bthe (?:message|lesson|takeaway) (?:was|is) (?:clear|simple)\b"
+        r"|\b(?:that|this)(?:" + AP + r"s| is) the kind of [^.!?\n]{1,40}? that (?:changes|makes|matters|defines|separates)\b"
         r"|\bit was a (?:lesson|masterclass|reminder) in\b|\bnothing more,? nothing less\b"),
         re.compile(r"(?<![\w.])[a-z]{2,}\.\s[a-z]{2,}\.\s[a-z]{2,}\.")],
     "PHR011": [_rx(
@@ -324,7 +338,8 @@ HIT_PATTERNS = {
         r"|\bhere(?:" + AP + r"s| is) what you need to know\b|\bnow,? let(?:" + AP + r"s| us) (?:look|turn|talk|move|shift)\b"
         r"|\blet(?:" + AP + r"s| us) be (?:honest|real|frank)\b|\blet me tell you\b"
         r"|\bthe (?:hard|tricky|interesting|surprising|wild|crazy|scary|real|new) part (?:is|was)\b"
-        r"|\bthe part that (?:matters|doesn" + AP + r"t|nobody|no one|surprised)\b"),
+        r"|\bthe part (?:that )?(?:matters|doesn" + AP + r"t|nobody|no one|surprised|worth (?:sharing|noting|knowing))\b"
+        r"|\b(?:i|we)(?:" + AP + r"m|" + AP + r"re| am| are) (?:thrilled|excited|delighted|proud|pleased|honou?red) to (?:announce|unveil|introduce|share|launch|present)\b"),
         _rx(r"(?:^|[.!?]\s+)(?P<h>(?:heads up|quick note|real talk|pro tip|fun fact)\s*[:,!]|honestly\?|look,\s|the thing is,?\s)")],
     "PHR013": [_rx(
         r"\bthis (?:isn" + AP + r"t|is not|wasn" + AP + r"t|was not) (?:mainly |really |primarily |actually |necessarily )?about\b"
@@ -335,6 +350,15 @@ HIT_PATTERNS = {
         r"|\bsome (?:might|may|would|will) (?:say|argue|object)\b"),
         _rx(r"(?:^|[.!?]\s+)(?P<h>to be clear,)")],
     "PHR014": [re.compile(r"(?:^|[.!?]\s+)(?P<h>No [A-Za-z][\w' -]{0,30}? (?:needed|required|necessary)[.!])")],
+    # ---- added in 1.2 ----
+    "RES009": [
+        _rx(r"(?:^|[.!?]\s+)(?P<h>(?:okay, |ok, |so,? )?let me (?:think (?:about|through)|analy[sz]e|re-?read|start by (?:analy[sz]ing|understanding|reviewing)))\b"),
+        _rx(r"(?:^|[.!?]\s+)(?P<h>the user (?:wants me to|is asking (?:me )?(?:for|to)|asked me to))\b"),
+        _rx(r"\bstep 1: (?:understand|analy[sz]e|identify|parse) the (?:request|question|task|prompt|problem)\b|</?think(?:ing)?>")],
+    "VOC008": [_rx(
+        r"\bpalpable\b|\bamidst\b|\bcamaraderie\b|\bsolace\b|\bethereal\b|\bunyielding\b"
+        r"|\b(?:could|can)(?: ?not|n" + AP + r"t) help but\b|\b(?:stark|poignant|gentle|powerful|constant) reminder\b"
+        r"|\b(?:echoes|whispers|a beacon|the weight|a sense|a wave) of\b|\bhung in the air\b|\bsen(?:ds?|t) shivers\b")],
     "VOC006": [_rx(
         r"\b(?:could|might|may) (?:potentially|possibly|perhaps|conceivably|arguably)\b|\b(?:potentially|possibly) (?:could|might|may)\b"
         r"|\bit (?:could|might|may) (?:be argued|arguably)\b|\bin some cases,? it (?:may|might|could)\b")],
@@ -391,6 +415,12 @@ ARTIFACT_RX = re.compile(
     r"[?&]utm_source=(?:chatgpt\.com|openai|chatgpt|perplexity(?:\.ai)?|copilot\.com|claude\.ai|gemini)"
     r"|\u3010\d+(?:[:\u2020][^\u3011\n]{0,40})?\u3011|\bciteturn\d+\w*|\bturn\d+(?:search|news|view|fetch|file)\d+\b"
     r"|:contentReference\[oaicite:\d+\](?:\{index=\d+\})?|\[oaicite:\d+\]|\[cite_start\]|\[cite:\s*\d+(?:,\s*\d+)*\]")
+# Invisible characters with no job in the text. Joiners and direction marks are kept where a script or emoji needs them.
+INVISIBLE_RX = re.compile(
+    "[\u200B\u2060-\u2064\u00AD]|(?<!^)\uFEFF|(?<=[A-Za-z0-9 ,.;:])[\u200C\u200D](?=[A-Za-z0-9 ,.;:])"
+    "|(?<![\U0001F3F4\U000E0000-\U000E007F])[\U000E0000-\U000E007F]+")
+BIDI_RX = re.compile("[\u200E\u200F\u061C\u202A-\u202E\u2066-\u2069]+")
+RTL_RX = re.compile("[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]")
 HEDGE_RX = _rx(r"\b(?:may|might|could|potentially|perhaps|possibly|arguably|somewhat|seemingly|presumably|likely)\b")
 WORD_RX = re.compile(r"[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019-]*")
 SENT_SPLIT_RX = re.compile(r"(?<=[.!?])[\"'\u201d\u2019)\]*_]*\s+(?=[\"'\u201c\u2018(*_]*[A-Z0-9])")
@@ -429,7 +459,11 @@ Prose you write for this project (docs, READMEs, comments meant for people, comm
 - No participial tails that editorialise (", highlighting its importance", ", underscoring the need").
 - Don't default to lists of three. Give the real count.
 - Don't open sentences with Moreover, Furthermore or Additionally.
-- Vary sentence length. Short sentences are fine. So are long ones when the idea needs room.
+- Let sentence length swing: some under 10 words, some over 25. Join related ideas with "and", "but" or "because".
+- Use the verb you'd say (get, go, say, make, want). Turn "the implementation of" back into "we built".
+- Don't end clauses with ", making it easier" or ", allowing teams to". Write "because", or start a new sentence.
+- Repeat the plain word. Don't rotate "the tool", "the platform", "the solution".
+- Stop on the last fact. No closing line about the future, a journey or what it all means.
 - Prefer numbers, names and examples over adjectives. No "world-class", "unparalleled", "effortless".
 - Headings in sentence case. No emoji bullets. Bold one thing per section at most.
 - Never add [placeholders] or tracking parameters like utm_source=chatgpt.com.
@@ -940,6 +974,13 @@ def audit_doc(doc, cfg):
     # Artifacts scan the code-masked original (URLs included).
     for mt in ARTIFACT_RX.finditer(doc.codeless):
         add("RES002", mt.start(), mt.end())
+    # One finding per line: a pasted paragraph can carry dozens.
+    seen_lines = {}
+    for s, e in invisible_spans(doc):
+        ln = doc.line_of(s)
+        seen_lines.setdefault(ln, [s, e, []])[2].append("U+%04X" % ord(doc.text[s]))
+    for s, e, codes in seen_lines.values():
+        add("RES008", s, e, note="%d invisible character%s (%s)" % (len(codes), "" if len(codes) == 1 else "s", ", ".join(sorted(set(codes))[:4])))
 
     _doc_rules(doc, cfg, add)
     if not cfg.strict:
@@ -948,6 +989,14 @@ def audit_doc(doc, cfg):
         findings = _informal_filter(findings)
     findings.sort(key=lambda f: (f["start"], f["rule"]))
     return findings
+
+
+def invisible_spans(doc):
+    """(start, end) of characters nobody can see and nothing needs, outside code."""
+    spans = [mt.span() for mt in INVISIBLE_RX.finditer(doc.codeless)]
+    if not RTL_RX.search(doc.text):
+        spans += [mt.span() for mt in BIDI_RX.finditer(doc.codeless)]
+    return sorted(spans)
 
 
 def _quoted(quotes, a, b):
@@ -1142,6 +1191,15 @@ def _doc_rules(doc, cfg, add):
     trans = [s for s, _, txt in sents if TRANSITION_RX.match(txt.lstrip("*_\"'\u201c "))]
     if big and len(trans) >= 3 and len(sents) and len(trans) / len(sents) >= 0.1:
         add("STR006", trans[0], note="%d of %d sentences open with a formal transition" % (len(trans), len(sents)))
+
+    tails = [boff(b, mt.start()) for b in paras for mt in ING_TAIL_RX.finditer(b["text"])]
+    if big and len(tails) >= 4 and 1000 * len(tails) / words >= 8:
+        add("STR010", tails[0], note="%d \", ...ing\" tails in %d words" % (len(tails), words))
+    if words >= 150 and sents:
+        s0, _, txt = sents[-1]
+        mt = LIFT_RX.search(txt)
+        if mt and len(WORD_RX.findall(txt)) >= 6:
+            add("STR011", s0, note="last line: \"%s\"" % txt.strip()[:80])
 
     shorts = {}
     for b in paras:
@@ -1535,9 +1593,13 @@ def plan_fixes(doc, cfg, only=None):
                 s -= 1
             edits.append((s, e, "", "RES002"))
 
+    # RES008 invisible characters
+    for s, e in invisible_spans(doc):
+        if allowed("RES008", s):
+            edits.append((s, e, "", "RES008"))
+
     for b in doc.blocks:
         flat = b["text"]
-        base = b["start"]
         # PHR002 throat-clearing at sentence start
         for mt in HIT_PATTERNS["PHR002"][0].finditer(flat):
             s, e = boff(b, mt.start()), boff(b, mt.end())
@@ -1728,6 +1790,89 @@ def extract_protected(doc):
     return {"code": sorted(code), "front_matter": fm}
 
 
+FUNCTION_WORDS = set(
+    "a an the and or but if of to in on for with by at from as is are was were be been it its this that these those i you we "
+    "they he she my your our their me us them not no so do does did have has had will would can could just also then than "
+    "there here what which who how when why all any some more most very into about over out up i'm it's that's "
+    "get gets got getting down back now still really actually even too well way thing things lot much many one ones make "
+    "makes made goes going went put take takes took being around off again only every each both own same other another such "
+    "while since though because after before where there's here's isn't doesn't don't can't won't i've you're we're they're "
+    "it'll let's that'll what's who's yet already ever never".split())
+
+
+def _stem(w):
+    """Light stemming, so "suggest" matches "suggests" and "trusted" matches "trusting"."""
+    w = re.sub(r"['\u2019]s$", "", w)
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    for suf in ("ing", "ed", "es", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3 and not w.endswith("ss"):
+            w = w[:-len(suf)]
+            break
+    if len(w) > 3 and w[-1] == w[-2] and w[-1] not in "sl":
+        w = w[:-1]
+    return w[:-1] if len(w) > 3 and w.endswith("e") else w
+
+
+def _content_words(text):
+    return {_stem(w.lower().strip("'\u2019")) for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]+|\d+(?:[.,]\d+)*%?", text)
+            if w.lower() not in FUNCTION_WORDS}
+
+
+NEGATION_RX = _rx(r"\b(?:no|not|never|none|nobody|nothing|neither|nor|without|cannot)\b|\b\w+n" + AP + r"t\b")
+SOFT_NEG_RX = _rx(r"\b(?:stop|stops|stopped|fail|fails|failed|lack|lacks|avoid|avoids|unable|skip|skips|skipped)\b")
+CONTRAST_RX = _rx(r"\bnot (?:just|only|merely|simply)\b|n" + AP + r"t (?:just|only|merely|simply)\b")
+LIFT_RX = _rx(
+    r"\b(?:future|journey|reminder|reminds? us|together|hope|hopeful|legacy|forever|possibilit(?:y|ies)|promise|testament|tomorrow"
+    r"|resilience|potential|brighter)\b")
+LIMIT_RX = _rx(r"\b(?:only|always|every|at least|at most|up to|almost|nearly|roughly|approximately|unless|except|most|before|after|until)\b")
+
+
+def _sentences(doc):
+    out = []
+    for b in doc.blocks:
+        if b["kind"] != "heading":
+            for (soff, ci, stext) in b["sentences"]:
+                out.append((stext, doc.line_of(boff(b, ci)), _content_words(stext)))
+    return out
+
+
+def meaning_shifts(bd, ad):
+    """Sentences whose facts survived but whose claim may not have: a lost "not", a dropped "may", a missing "only".
+
+    Pairs sentences by shared words, so it is a list of places to look, not a verdict."""
+    before, after = _sentences(bd), _sentences(ad)
+    shifts = []
+
+    def covers(small, big):
+        return len(small) >= 2 and len(small & big) / len(small) >= 0.5
+
+    for text, line, words in before:
+        pair = [a for a in after if covers(words, a[2]) or covers(a[2], words)]
+        if not pair:
+            continue
+        joined = " ".join(p[0] for p in pair)
+        neg = NEGATION_RX.search(text)
+        if neg and not CONTRAST_RX.search(text) and not NEGATION_RX.search(joined) and not SOFT_NEG_RX.search(joined):
+            shifts.append({"kind": "negation", "change": "lost", "value": neg.group(0).lower(), "line": line, "before": text, "after": pair[0][0]})
+        hedge = HEDGE_RX.search(text)
+        if hedge and not HEDGE_RX.search(joined):
+            shifts.append({"kind": "certainty", "change": "lost", "value": hedge.group(0).lower(), "line": line, "before": text, "after": pair[0][0]})
+        have = {x.lower() for x in LIMIT_RX.findall(joined)}
+        for lim in sorted({x.lower() for x in LIMIT_RX.findall(text)} - have):
+            shifts.append({"kind": "limit", "change": "lost", "value": lim, "line": line, "before": text, "after": pair[0][0]})
+    for text, line, words in after:
+        pair = [b for b in before if covers(words, b[2]) or covers(b[2], words)]
+        if not pair:
+            continue
+        joined = " ".join(p[0] for p in pair)
+        for kind, rx in (("negation", NEGATION_RX), ("certainty", HEDGE_RX)):
+            mt = rx.search(text)
+            if mt and not rx.search(joined) and not (kind == "negation" and SOFT_NEG_RX.search(joined)):
+                shifts.append({"kind": kind, "change": "added", "value": mt.group(0).lower(), "line": line, "before": pair[0][0], "after": text})
+    return shifts
+
+
 def run_verify(before_path, after_path, cfg):
     bt, at = read_file(before_path), read_file(after_path)
     bd, ad = Doc(before_path, bt), Doc(after_path, at)
@@ -1766,7 +1911,7 @@ def run_verify(before_path, after_path, cfg):
             "findings": len(bf), "words": bd.words},
             "after": {"path": after_path, "score": as_["score"], "grade": as_["grade"], "findings": len(af), "words": ad.words},
             "facts": {"total": sum(len(v) for v in fb.values()), "kept": kept, "dropped": dropped, "added": added},
-            "protected": protected, "surviving": surviving, "new": new}
+            "meaning": meaning_shifts(bd, ad), "protected": protected, "surviving": surviving, "new": new}
 
 
 def cmd_verify(args):
@@ -1812,6 +1957,13 @@ def cmd_verify(args):
         print("    " + c("33", "added") + "    %s %r (after, line %d): check it is true" % (d["kind"], d["value"], d["line"]))
     if len(fx["added"]) > args.max:
         print(c("2", "    ...%d more added" % (len(fx["added"]) - args.max)))
+    if r["meaning"]:
+        print("  Meaning    %d place%s to check" % (len(r["meaning"]), "" if len(r["meaning"]) == 1 else "s"))
+        for s in r["meaning"][:args.max]:
+            print("    " + c("33", "%-7s" % s["change"]) + "  %s %r (%s, line %d)" % (
+                s["kind"], s["value"], "before" if s["change"] == "lost" else "after", s["line"]))
+        if len(r["meaning"]) > args.max:
+            print(c("2", "    ...%d more" % (len(r["meaning"]) - args.max)))
     if r["protected"]:
         for p in r["protected"]:
             print("  " + c("31", "Protected  " + p))
@@ -1999,6 +2151,559 @@ def cmd_voice(args):
     off = [r for r in rows if not r["match"]]
     if off:
         print(c("2", "  Move the draft toward the sample on the traits marked off, then run this again."))
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Compare: measure a draft against text people wrote
+# --------------------------------------------------------------------------
+# The ranges below come from running human_traits() over texts by people in the HAP-E corpus (about 7,200 of them,
+# ~500 words each; MIT licence). The AI column is the same prompts continued by GPT-4o and
+# Llama 3 70B Instruct. Every trait here also separates people from 2026 models in a second corpus.
+# See references/human-writing.md.
+
+ING_TAIL_RX = _rx(
+    r",\s+(?:\w+ly\s+)?(?!(?:including|according|depending|following|starting|beginning|regarding|concerning|considering"
+    r"|excluding|during|morning|evening|nothing|something|anything|everything|king|being|having|going|using|spring|string)\b)"
+    r"[a-z]{3,}ing\b(?!\s*,)")
+ABSTRACT_RX = _rx(r"\b[a-z]{3,}(?:tion|tions|ment|ments|ness|ity|ities|ance|ence)\b")
+PLAIN_VERB_RX = _rx(
+    r"\b(?:get|gets|got|getting|go|goes|went|going|put|said|says|say|came|come|took|take|make|made|told|tell|want|wanted|need"
+    r"|think|thought|give|gave|do|did|doing|know|knew)\b")
+LOOSE_RX = _rx(
+    r"\b(?:just|really|actually|pretty|basically|anyway|maybe|probably|kind of|sort of|i think|i guess|a bit|a lot|stuff|things?"
+    r"|a couple of|very)\b")
+
+HUMAN_TRAITS = [
+    # key, label, which side AI text falls on, what to do about it
+    ("sentence_variation", "Sentence length variation (%)", "low",
+     "Sentences are all about the same length. Join two that belong together into one long one, and let a short one stand."),
+    ("middle_sentences", "Sentences of 10 to 24 words (%)", "high",
+     "Too many middle-sized sentences. People write more under 10 words and more over 24."),
+    ("long_words", "Words of 8+ letters (%)", "high",
+     "Swap long words for the ones you'd say: \"use\", \"help\", \"about\", \"enough\"."),
+    ("abstract_nouns", "Abstract nouns per 1,000 words", "high",
+     "Turn nouns back into verbs: \"the implementation of\" becomes \"we built\"."),
+    ("ing_tails", "\", ...ing\" tails per 1,000 words", "high",
+     "Cut the \", making it...\" clause, or give it its own sentence with a subject."),
+    ("triads", "Lists of three per 1,000 words", "high",
+     "Keep the items that matter. Two is fine, so is five."),
+    ("plain_verbs", "Plain verbs per 1,000 words (get, go, say, make)", "low",
+     "Use the plain verb: say, get, go, make, think, want."),
+    ("loose_words", "Loose words per 1,000 words (really, a lot, probably)", "low",
+     "If an edit cut a \"probably\" or \"a lot\" the author wrote, put it back. Don't sprinkle new ones in."),
+    ("new_words", "Different words in the first 250 (%)", "high",
+     "Repeat the plain word instead of finding a synonym. People say \"the tool\" five times."),
+]
+
+
+def human_traits(texts):
+    """Measure the HUMAN_TRAITS over prose. texts: [(path, text)]. new_words is None under 250 words."""
+    words, lens, flats = 0, [], []
+    for path, text in texts:
+        for b in Doc(path, text).blocks:
+            if b["kind"] == "heading":
+                continue
+            flats.append(b["text"])
+            lens += [n for n in (len(WORD_RX.findall(st)) for _, _, st in b["sentences"]) if n]
+    toks = [w for f in flats for w in WORD_RX.findall(f)]
+    words = len(toks)
+    kw = max(words, 1) / 1000.0
+    n = max(len(lens), 1)
+
+    def rate(rx):
+        return round(sum(len(rx.findall(f)) for f in flats) / kw, 1)
+    first = [w.lower() for w in toks[:250]]
+    return {"words": words, "sentences": len(lens),
+            "sentence_variation": round(100 * statistics.pstdev(lens) / statistics.mean(lens)) if len(lens) > 1 else 0,
+            "middle_sentences": round(100 * sum(10 <= x <= 24 for x in lens) / n),
+            "long_words": round(100 * sum(len(w) >= 8 for w in toks) / max(words, 1), 1),
+            "abstract_nouns": rate(ABSTRACT_RX), "ing_tails": rate(ING_TAIL_RX), "triads": rate(TRIAD_RX),
+            "plain_verbs": rate(PLAIN_VERB_RX), "loose_words": rate(LOOSE_RX),
+            "new_words": round(100 * len(set(first)) / 250) if len(first) == 250 else None}
+
+
+HUMAN_RANGES = {
+    # genre: {trait: (10th percentile, median, 90th percentile, AI median)}
+    "personal": {
+        "sentence_variation": (44, 61, 87, 38),
+        "middle_sentences": (29, 48, 65, 66),
+        "long_words": (5.5, 9.3, 16.4, 14.4),
+        "abstract_nouns": (2.2, 10.5, 30.8, 23.2),
+        "ing_tails": (0, 0, 4.2, 7.2),
+        "triads": (0, 4.2, 8.9, 7.2),
+        "plain_verbs": (10.7, 29.5, 51, 13.3),
+        "loose_words": (2.1, 11.7, 25.1, 5.9),
+        "new_words": (54, 60, 66, 62),
+    },
+    "news": {
+        "sentence_variation": (37, 50, 67, 34),
+        "middle_sentences": (30.1, 48, 66.9, 64),
+        "long_words": (11.4, 15.6, 20.6, 20.2),
+        "abstract_nouns": (6.6, 18.8, 39.9, 40.7),
+        "ing_tails": (0, 2.1, 6.2, 7.1),
+        "triads": (0, 4.2, 10.4, 6.9),
+        "plain_verbs": (8.3, 19, 34.9, 7.3),
+        "loose_words": (0, 4.1, 10.7, 2.2),
+        "new_words": (55, 62, 67, 64),
+    },
+    "academic": {
+        "sentence_variation": (29, 41, 58, 25),
+        "middle_sentences": (17, 39, 62, 48),
+        "long_words": (22.4, 27.3, 32.3, 35.2),
+        "abstract_nouns": (34.8, 56.8, 83.1, 83),
+        "ing_tails": (0, 2.2, 4.9, 7.9),
+        "triads": (2.1, 6.5, 13.5, 10.2),
+        "plain_verbs": (0, 2.2, 6.4, 2),
+        "loose_words": (0, 0, 2.3, 0),
+        "new_words": (54, 59, 64, 60),
+    },
+    "fiction": {
+        "sentence_variation": (43, 63, 86, 42),
+        "middle_sentences": (18, 39, 57, 59),
+        "long_words": (7.3, 11.2, 15.9, 13.8),
+        "abstract_nouns": (4.1, 12.8, 27.4, 22.2),
+        "ing_tails": (0, 2.2, 8.1, 9.2),
+        "triads": (2.1, 6.2, 12.8, 7.2),
+        "plain_verbs": (6.2, 17.2, 40.8, 9.8),
+        "loose_words": (0, 4.3, 12.3, 2.3),
+        "new_words": (56, 61, 66, 64),
+    },
+    "speech": {
+        "sentence_variation": (66, 86, 112, 46),
+        "middle_sentences": (24, 36, 50, 62),
+        "long_words": (5.1, 7.8, 12.4, 13.1),
+        "abstract_nouns": (2.2, 8.8, 23.2, 22.7),
+        "ing_tails": (0, 0, 0, 3.7),
+        "triads": (0, 0, 4.2, 7.2),
+        "plain_verbs": (23.6, 44.9, 67.2, 25),
+        "loose_words": (8.5, 24.4, 45, 12.8),
+        "new_words": (50, 56, 62, 60),
+    },
+}
+
+
+def compare_human(traits, genre):
+    """Rows for each trait: the draft's value, the range 8 in 10 people fall in, and whether it leaves it on the AI side."""
+    rows = []
+    for key, label, side, fix in HUMAN_TRAITS:
+        lo, mid, hi, ai = HUMAN_RANGES[genre][key]
+        v = traits[key]
+        off = v is not None and (v < lo if side == "low" else v > hi)
+        other = v is not None and not off and not lo <= v <= hi
+        rows.append({"trait": key, "label": label, "value": v, "human_low": lo, "human_median": mid, "human_high": hi,
+                     "ai_median": ai, "status": "too short" if v is None else "off" if off else "unusual" if other else "ok",
+                     "fix": fix if off else ""})
+    return rows
+
+
+def cmd_compare(args):
+    files = [f for f in discover(args.files, Config()) if f != "-"]
+    if not files:
+        _die("unbot: no text files found in %s" % ", ".join(args.files))
+    traits = human_traits([(f, read_file(f)) for f in files])
+    if traits["words"] < 80:
+        _die("unbot: %d words is too short to compare; it takes about 200 for a steady reading." % traits["words"])
+    rows = compare_human(traits, args.genre)
+    off = [r for r in rows if r["status"] == "off"]
+    if args.format == "json":
+        print(json.dumps({"tool": "unbot", "version": VERSION, "genre": args.genre, "words": traits["words"],
+                          "off": len(off), "traits": rows}, indent=2, ensure_ascii=False))
+        return 0
+    c = Color(_use_color(args))
+    print(c("1", "unbot compare") + c("2", "  %s (%s words) against %s writing by people" % (", ".join(files), format(traits["words"], ","), args.genre)))
+    print()
+    print(c("2", "  %-54s %7s  %14s  %6s" % ("Trait", "Draft", "8 in 10 people", "AI")))
+    num = lambda x: "-" if x is None else "%g" % x  # noqa: E731
+    marks = {"off": c("33", "off"), "ok": c("32", "ok"), "unusual": c("2", "unusual, not AI-like"), "too short": c("2", "needs 250 words")}
+    for r in rows:
+        print("  %-54s %7s  %14s  %6s  %s" % (r["label"], num(r["value"]), "%s to %s" % (num(r["human_low"]), num(r["human_high"])),
+                                            num(r["ai_median"]), marks[r["status"]]))
+    print()
+    print("  %d of %d traits outside the human range. In our tests people averaged 0.7, AI drafts 2 to 5." % (len(off), len(rows)))
+    for r in off:
+        print("    " + r["fix"])
+    if traits["words"] < 200:
+        print(c("2", "  Under 200 words these numbers jump around. Treat them as a hint."))
+    print(c("2", "  This describes the writing, not who wrote it. Never add mistakes or filler to move a number."))
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Humanize: rewrite with a local base model, then check every fact
+# --------------------------------------------------------------------------
+# Detectors such as ZeroGPT and GPTZero are trained classifiers. They key on
+# what instruction tuning leaves in text, so an assistant's rewrite, however
+# clean, still scores as AI. A base model (pretrained, never instruction-tuned)
+# writes like the web it learned from. unbot asks one to rewrite each paragraph,
+# keeps only candidates that hold every number, name, quote, link and piece of
+# code, and lets nothing new in.
+
+HUMANIZE_DEFAULT_MODEL = "llama3.2:3b-text-q4_K_M"
+HUMANIZE_SHOTS = [
+    ("We moved our CI from Jenkins to GitHub Actions. Builds dropped from 14 minutes to 6. The migration took two weeks.",
+     "Two weeks of work and we're off Jenkins. Everything runs on GitHub Actions now, and a build takes 6 minutes instead of 14."),
+    ("The cafe on 5th Street closed after 22 years. The owner, Rosa, is retiring.",
+     "Rosa's cafe on 5th Street shut its doors after 22 years. She's retiring."),
+    ("The library adds a dark mode, faster search and better error messages in version 2.0.",
+     "Version 2.0 is out with a dark mode, quicker search, and error messages that actually tell you what went wrong."),
+    ("I wrote this guide because most tutorials skip the setup step, which is where beginners get stuck.",
+     "Most tutorials skip setup, and setup is exactly where beginners get stuck, so I wrote this guide."),
+]
+# The same idea in the voice people use in a chat. A base model that keeps copying the draft
+# under the first set usually lets go of its wording under this one.
+HUMANIZE_LOOSE_SHOTS = [
+    ("We moved our CI from Jenkins to GitHub Actions. Builds dropped from 14 minutes to 6. The migration took two weeks.",
+     "So we're finally off Jenkins, only took two weeks. Builds run on GitHub Actions now and they're 6 minutes, down from 14."),
+    ("The cafe on 5th Street closed after 22 years. The owner, Rosa, is retiring.",
+     "Rosa's retiring, so that's it for the cafe on 5th Street. 22 years!"),
+    ("I wrote this guide because most tutorials skip the setup step, which is where beginners get stuck.",
+     "Beginners always get stuck on setup and most tutorials don't cover it, hence this guide."),
+    ("You can also export the report as a CSV and share it with one click.",
+     "Oh, and there's a CSV export for the report. Sharing it is one click."),
+    ("It's cheap and it ships worldwide. Details on the site.",
+     "Ships worldwide, and it's not expensive. The site has the details."),
+]
+HUMANIZE_HEAD = ("Each draft below was rewritten by the person who wrote it, in their own words. The rewrite says the same "
+                 "thing, keeps every number, name and placeholder like [[1]], adds nothing new, and sounds like that person talking.\n\n")
+SLOT_RX = re.compile(r"\[\[(\d+)\]\]")
+PROTECT_RX = re.compile(
+    r"!?\[[^\]\n]*\]\([^)\n]*\)"      # markdown links and images
+    r"|`+[^`\n]+`+"                    # inline code
+    r"|<[^>\n]+>"                      # html tags and autolinks
+    r"|https?://\S+"                   # bare URLs
+    r"|\*\*[^*\n]+\*\*|__[^_\n]+__"     # bold spans
+    r"|\[\d+\]")                       # footnote markers
+
+
+class HumanizeError(RuntimeError):
+    pass
+
+
+class BaseModel:
+    """A local base model behind Ollama (raw mode) or any OpenAI-style /v1/completions server."""
+
+    def __init__(self, model, url=None, backend=None, timeout=180):
+        self.backend = backend or ("ollama" if not url or ":11434" in url else "openai")
+        self.url = (url or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+        if not self.url.startswith("http"):
+            self.url = "http://" + self.url
+        self.model = model
+        self.timeout = timeout
+
+    def _post(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            raise HumanizeError("%s %s returned %d: %s" % (self.backend, path, e.code, detail))
+        except (urllib.error.URLError, OSError) as e:
+            raise HumanizeError("can't reach %s at %s (%s)" % (self.backend, self.url, getattr(e, "reason", e)))
+
+    def complete(self, prompt, n, temperature, max_tokens, stop, seed=0):
+        outs = []
+        for i in range(n):
+            if self.backend == "ollama":
+                r = self._post("/api/generate", {
+                    "model": self.model, "prompt": prompt, "raw": True, "stream": False,
+                    "options": {"temperature": temperature, "top_p": 0.95, "num_predict": max_tokens,
+                                "stop": stop, "seed": seed + i, "repeat_penalty": 1.05}})
+                outs.append(r.get("response", ""))
+            else:
+                r = self._post("/v1/completions", {
+                    "model": self.model, "prompt": prompt, "max_tokens": max_tokens, "temperature": temperature,
+                    "top_p": 0.95, "stop": stop, "seed": seed + i})
+                outs.append((r.get("choices") or [{}])[0].get("text", ""))
+        return outs
+
+
+def _protect(text):
+    """Swap links, code, URLs, tags and bold spans for [[n]] so the model can't touch them."""
+    saved = []
+
+    def sub(mt):
+        saved.append(mt.group(0))
+        return "[[%d]]" % len(saved)
+    return PROTECT_RX.sub(sub, text), saved
+
+
+def _restore(text, saved):
+    return SLOT_RX.sub(lambda mt: saved[int(mt.group(1)) - 1] if 0 < int(mt.group(1)) <= len(saved) else mt.group(0), text)
+
+
+def _para_facts(text):
+    d = Doc("p.md", text, "md")
+    f = extract_facts(d)
+    return set(f["number"]), set(f["name"]), set(f["quote"])
+
+
+def check_candidate(src, cand, doc_names, cfg):
+    """Return (ok, score, reason). src and cand are protected text (placeholders in place)."""
+    if not cand or "Draft:" in cand or "Rewrite:" in cand:
+        return False, 0, "empty or echoed the prompt"
+    sw, cw = len(src.split()), len(cand.split())
+    if cw < max(3, sw * 0.55) or cw > sw * 1.6 + 8:
+        return False, 0, "length %d vs %d words" % (cw, sw)
+    if sorted(SLOT_RX.findall(src)) != sorted(SLOT_RX.findall(cand)):
+        return False, 0, "lost or repeated a protected link or code span"
+    sn, sname, sq = _para_facts(src)
+    cn, cname, cq = _para_facts(cand)
+    if sn - cn:
+        return False, 0, "dropped number " + ", ".join(sorted(sn - cn))
+    if cn - sn:
+        return False, 0, "added number " + ", ".join(sorted(cn - sn))
+    low = cand.lower()
+    src_low = src.lower()
+    sname = sname | {x for x in doc_names if re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", src_low)}
+    # "AI-written" survives as "written by AI": what has to stay is the capitalised part.
+    core = {x: next((p.lower() for p in x.split("-") if p[:1].isupper()), x.lower()) for x in sname}
+    missing = [x for x in sname if not re.search(r"(?<!\w)" + re.escape(core[x]) + r"(?!\w)", low)]
+    if missing:
+        return False, 0, "dropped name " + ", ".join(sorted(missing))
+    new = [x for x in cname - sname if x.lower() not in doc_names
+           and not re.search(r"(?<![\w-])" + re.escape(x.lower()) + r"(?![\w-])", src_low)]
+    if new:
+        return False, 0, "added name " + ", ".join(sorted(new))
+    if sq - cq:
+        return False, 0, "changed a quotation"
+    if NEGATION_RX.search(src) and not CONTRAST_RX.search(src) and not (NEGATION_RX.search(cand) or SOFT_NEG_RX.search(cand)):
+        return False, 0, "lost a negation"
+    if NEGATION_RX.search(cand) and not (NEGATION_RX.search(src) or SOFT_NEG_RX.search(src)):
+        return False, 0, "added a negation"
+    if bool(HEDGE_RX.search(src)) != bool(HEDGE_RX.search(cand)):
+        return False, 0, "changed how certain it is"
+    if EMDASH_RX.search(cand) and not EMDASH_RX.search(src):
+        return False, 0, "added a dash"
+    plain = lambda t: SLOT_RX.sub("it", t)  # noqa: E731  placeholders aren't tells
+    tells_src = len([f for f in audit_doc(Doc("s.md", plain(src), "md"), cfg) if RULES[f["rule"]][2] == "hit"])
+    tells = [f for f in audit_doc(Doc("c.md", plain(cand), "md"), cfg) if RULES[f["rule"]][2] == "hit"]
+    if any(RULES[f["rule"]][0] == "RES" for f in tells) or len(tells) > tells_src:
+        return False, 0, "added a tell (%s)" % ", ".join(sorted({f["rule"] for f in tells}))
+    scw, ccw = _content_words(src), _content_words(cand)
+    recall = len(scw & ccw) / max(len(scw), 1)
+    novel = len(ccw - scw) / max(len(ccw), 1)
+    added = ccw - scw
+    if recall < 0.5 or novel > 0.35 or len(added) > max(1, len(scw) // 5):
+        return False, 0, "meaning drifted (kept %.0f%%, added %s)" % (recall * 100, ", ".join(sorted(added)[:4]) or "nothing")
+    same = difflib.SequenceMatcher(None, src.lower(), cand.lower()).ratio()
+    if same > (0.75 if sw >= 15 else 0.82):  # a short sentence has fewer ways to be said
+        return False, 0, "barely changed"
+    # Every survivor keeps the facts. Among them, prefer the one that rewords the most: wording
+    # close to the draft carries the draft's fingerprint, and detectors read the fingerprint.
+    score = (1.0 - same) + 0.3 * recall - 0.5 * novel - 0.2 * len(tells)
+    return True, score, "kept %.0f%% of the content words, %.0f%% reworded" % (recall * 100, (1 - same) * 100)
+
+
+def _shots(sample_text, loose=False):
+    """Few-shot prompt. With an author sample, their own sentences set the voice."""
+    head = HUMANIZE_HEAD
+    if sample_text:
+        paras = [" ".join(p.split()) for p in re.split(r"\n\s*\n", sample_text) if 12 <= len(p.split()) <= 90]
+        if paras:
+            head += "Some of the author's own writing, for their voice:\n\n" + "\n\n".join(paras[:4]) + "\n\n"
+    return head + "".join("Draft: %s\nRewrite: %s\n\n" % (d, r) for d, r in (HUMANIZE_LOOSE_SHOTS if loose else HUMANIZE_SHOTS))
+
+
+def humanize_text(text, model, cfg, candidates=6, temperature=0.9, seed=0, sample_text=None, log=None, keep=(),
+                  want=1):
+    """Rewrite each prose paragraph with the base model. Returns (new_text, report).
+
+    want: keep sampling (up to four rounds) until a paragraph has this many passing versions. All of them
+    are in the report, best first.
+
+    keep: extra words that must survive wherever they appear, such as a product name written in lower case."""
+    doc = Doc("h.md", text, "md")
+    names = {n.lower() for n in extract_facts(doc)["name"]} | {k.lower() for k in keep if k.strip()}
+    prefixes = [_shots(sample_text), _shots(sample_text, loose=True)]
+    edits, report = [], []
+    for b in doc.blocks:
+        if b["kind"] not in ("para", "item") or b["words"] < 4:
+            continue
+        orig = text[b["start"]:b["end"]]
+        if orig.lstrip().startswith(("|", ">", "<!--")):
+            continue
+        lead = re.match(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?", orig) if b["kind"] == "item" else None
+        lead = lead.group(0) if lead else ""
+        body = " ".join(orig[len(lead):].split())
+        prot, saved = _protect(body)
+        if len(_content_words(SLOT_RX.sub(" ", prot))) < 3:
+            continue
+        passed, reasons = {}, []
+        for rnd in range(4):
+            # Rounds alternate between the plain and the chatty examples and run hotter as they go,
+            # so a model that keeps copying the draft is pushed to reword it.
+            prompt = prefixes[rnd % 2] + "Draft: %s\nRewrite:" % prot
+            outs = model.complete(prompt, candidates, temperature + 0.1 * rnd, int(len(prot.split()) * 2.2) + 30,
+                                  ["\nDraft:", "\n\n", "\nRewrite:"], seed=seed + rnd * 97 + len(report) * 1009)
+            for o in outs:
+                cand = " ".join(o.strip().split())
+                ok, sc, why = check_candidate(prot, cand, names, cfg)
+                reasons.append(why)
+                if ok:
+                    passed[cand] = sc
+            if len(passed) >= want:
+                break
+        line = doc.line_of(b["start"])
+        if not passed:
+            common = max(set(reasons), key=reasons.count) if reasons else "no candidates"
+            report.append({"line": line, "status": "kept", "reason": common, "before": orig, "options": []})
+        else:
+            options = [lead + _restore(x, saved) for x in sorted(passed, key=passed.get, reverse=True)]
+            edits.append((b["start"], b["end"], options[0]))
+            report.append({"line": line, "status": "rewritten", "reason": "", "before": orig, "after": options[0], "options": options})
+        if log:
+            log(report[-1])
+    out = text
+    for s, e, new in sorted(edits, reverse=True):
+        out = out[:s] + new + out[e:]
+    return out, report
+
+
+def apply_options(text, data):
+    """Build the text from an --options file: "pick" is the 1-based option, or 0 to keep the paragraph as it was."""
+    if not isinstance(data, dict) or not isinstance(data.get("paragraphs"), list):
+        raise HumanizeError("not a file written by humanize --options")
+    out, pos = [], 0
+    for k, para in enumerate(data["paragraphs"], 1):
+        try:
+            before, options, pick = para["before"], para["options"], int(para["pick"])
+        except (KeyError, TypeError, ValueError):
+            raise HumanizeError("paragraph %d needs before, options and a number in pick" % k)
+        if not 0 <= pick <= len(options):
+            raise HumanizeError("paragraph %d has %d options, so pick can't be %d" % (k, len(options), pick))
+        i = text.find(before, pos)
+        if i < 0:
+            raise HumanizeError("paragraph %d isn't in the file any more; run --options again" % k)
+        out += [text[pos:i], options[pick - 1] if pick else before]
+        pos = i + len(before)
+    return "".join(out) + text[pos:]
+
+
+def run_check(cmd, text):
+    """Run the user's detector command: text on stdin, a 0-100 AI score as the last number it prints."""
+    import subprocess
+    try:
+        p = subprocess.run(cmd, shell=True, input=text, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HumanizeError("--check command failed: %s" % e)
+    nums = re.findall(r"-?\d+(?:\.\d+)?", p.stdout)
+    if p.returncode != 0 or not nums:
+        raise HumanizeError("--check command printed no score (exit %d): %s" % (p.returncode, (p.stderr or p.stdout)[:200]))
+    return float(nums[-1])
+
+
+def cmd_humanize(args):
+    cfg, _ = load_config(args.config)
+    if not os.path.isfile(args.file):
+        _die("unbot: no such file: %s" % args.file)
+    text = read_file(args.file)
+    if args.apply:
+        try:
+            with open(args.apply, encoding="utf-8") as fh:
+                out = apply_options(text, json.load(fh))
+        except (OSError, ValueError, HumanizeError) as e:
+            _die("unbot: %s: %s" % (args.apply, e))
+        return _finish_humanize(args, cfg, text, out, None)
+    sample = None
+    if args.sample:
+        files = [f for f in discover([args.sample], Config()) if f != "-"]
+        sample = "\n\n".join(read_file(f) for f in files) if files else None
+    model = BaseModel(args.model, args.url, args.backend)
+    c = Color(_use_color(args) and not args.quiet)
+    if not args.quiet:
+        print(c("1", "unbot humanize") + c("2", "  %s with %s (%s at %s)" % (args.file, args.model, model.backend, model.url)),
+              file=sys.stderr)
+
+    def log(r):
+        if args.quiet:
+            return
+        if r["status"] == "rewritten":
+            print("  " + c("32", "rewrote") + "  line %d" % r["line"], file=sys.stderr)
+        else:
+            print("  " + c("33", "kept   ") + "  line %d  %s" % (r["line"], c("2", r["reason"])), file=sys.stderr)
+    keep = [k.strip() for k in (args.keep or "").split(",")]
+    try:
+        if args.options:
+            _, report = humanize_text(text, model, cfg, args.candidates, args.temperature, args.seed, sample, log, keep=keep, want=4)
+            with open(args.options, "w", encoding="utf-8") as fh:
+                json.dump({"file": args.file, "paragraphs": [
+                    {"line": r["line"], "before": r["before"], "pick": 1 if r["options"] else 0, "options": r["options"][:8],
+                     **({"kept_because": r["reason"]} if not r["options"] else {})} for r in report]}, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+            if not args.quiet:
+                print("\n  Wrote %s. Set each \"pick\" to the option that says what the paragraph says (0 keeps it), then run\n"
+                      "  unbot humanize %s --apply %s --out FILE" % (args.options, args.file, args.options), file=sys.stderr)
+            return 0
+        best = None
+        for v in range(max(1, args.variants)):
+            if args.variants > 1 and not args.quiet:
+                print(c("2", "  variant %d of %d" % (v + 1, args.variants)), file=sys.stderr)
+            out_v, report_v = humanize_text(text, model, cfg, args.candidates, args.temperature,
+                                            args.seed + v * 7919, sample, log,
+                                            keep=keep)
+            done_v = sum(1 for r in report_v if r["status"] == "rewritten")
+            score = run_check(args.check, out_v) if args.check else None
+            if args.check and not args.quiet:
+                print("  " + c("1", "check") + "    variant %d scored %s" % (v + 1, "%.1f" % score if score is not None else "?"),
+                      file=sys.stderr)
+            key = (score if score is not None else 0.0, -done_v)
+            if best is None or key < best[0]:
+                best = (key, out_v, report_v, score)
+        _, out, report, best_score = best
+        if args.check and not args.quiet:
+            print("  kept the variant that scored %s" % ("%.1f" % best_score if best_score is not None else "?"),
+                  file=sys.stderr)
+    except HumanizeError as e:
+        hint = ("\nStart a base model first, for example:\n  ollama pull %s\nor point --url at any server with an "
+                "OpenAI-style /v1/completions endpoint serving a base (not instruct) model." % HUMANIZE_DEFAULT_MODEL)
+        _die("unbot: %s%s" % (e, hint))
+    return _finish_humanize(args, cfg, text, out, report)
+
+
+def _finish_humanize(args, cfg, text, out, report):
+    c = Color(_use_color(args) and not args.quiet)
+    dest = args.out or (args.file if args.write else None)
+    if dest:
+        with open(dest, "w", encoding="utf-8", newline="") as fh:
+            fh.write(out)
+    else:
+        sys.stdout.write(out)
+    done = sum(1 for r in report or [] if r["status"] == "rewritten")
+    tmp_dir = None
+    if not args.quiet:
+        import tempfile
+        tmp_dir = tempfile.mkdtemp(prefix="unbot-")
+        a = os.path.join(tmp_dir, "before" + os.path.splitext(args.file)[1])
+        b = os.path.join(tmp_dir, "after" + os.path.splitext(args.file)[1])
+        with open(a, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(b, "w", encoding="utf-8") as fh:
+            fh.write(out)
+        r = run_verify(a, b, cfg)
+        print("", file=sys.stderr)
+        did = "Rewrote %d of %d paragraphs. " % (done, len(report)) if report is not None else ""
+        print("  %sFacts kept %d of %d. Score %d -> %d." % (
+            did, r["facts"]["kept"], r["facts"]["total"], r["before"]["score"], r["after"]["score"]),
+            file=sys.stderr)
+        for d in r["facts"]["dropped"]:
+            print("  " + c("31", "dropped") + " %s %r" % (d["kind"], d["value"]), file=sys.stderr)
+        for m in r["meaning"][:6]:
+            print("  " + c("33", "check  ") + "  line %d  %s %s: %r" % (m["line"], m["change"], m["kind"], m["value"]), file=sys.stderr)
+        if done:
+            print(c("2", "  Read it against the original: the checks cover facts, not whether each sentence still makes sense."),
+                  file=sys.stderr)
+        kept = len(report or []) - done
+        if kept:
+            print(c("2", "  Kept paragraphs still read as the original model wrote them; detectors judge the whole text."),
+                  file=sys.stderr)
+        for fn in (a, b):
+            os.remove(fn)
+        os.rmdir(tmp_dir)
+        if r["facts"]["dropped"]:
+            return 1
     return 0
 
 
@@ -2261,6 +2966,36 @@ def build_parser():
     vo.add_argument("--format", choices=["text", "json"], default="text")
     vo.add_argument("--no-color", action="store_true")
     vo.set_defaults(func=cmd_voice)
+
+    co = sub.add_parser("compare", help="measure a draft against text people wrote in the same genre")
+    co.add_argument("files", nargs="+", help="draft files or folders")
+    co.add_argument("--genre", choices=sorted(HUMAN_RANGES), default="personal",
+                    help="personal (blogs, posts, email; default), news (articles, reports, docs), academic, fiction, speech")
+    co.add_argument("--format", choices=["text", "json"], default="text")
+    co.add_argument("--no-color", action="store_true")
+    co.set_defaults(func=cmd_compare)
+
+    h = sub.add_parser("humanize", help="rewrite prose with a local base model so it stops reading as assistant output")
+    h.add_argument("file")
+    h.add_argument("--model", default=HUMANIZE_DEFAULT_MODEL, help="a base (pretrained, not instruct) model")
+    h.add_argument("--url", help="server URL (default: $OLLAMA_HOST or http://localhost:11434)")
+    h.add_argument("--backend", choices=["ollama", "openai"], help="API style; default ollama on port 11434, else openai")
+    h.add_argument("--candidates", type=int, default=6, help="candidates per paragraph (default 6)")
+    h.add_argument("--temperature", type=float, default=0.9)
+    h.add_argument("--seed", type=int, default=0)
+    h.add_argument("--sample", metavar="FILE", help="the author's own writing, to set the voice")
+    h.add_argument("--keep", metavar="WORDS", help="comma-separated words that must survive, e.g. a lower-case product name")
+    h.add_argument("--options", metavar="JSON", help="write every version that passes, per paragraph, so you can pick; then run --apply")
+    h.add_argument("--apply", metavar="JSON", help="build the text from an --options file (no model needed)")
+    h.add_argument("--variants", type=int, default=1, help="make this many full rewrites and keep the best (default 1)")
+    h.add_argument("--check", metavar="CMD", help="detector command: gets the text on stdin, prints a 0-100 AI score; "
+                   "the lowest-scoring variant wins")
+    h.add_argument("--write", action="store_true", help="rewrite the file in place")
+    h.add_argument("--out", metavar="FILE", help="write the result here")
+    h.add_argument("--quiet", action="store_true", help="no progress or summary")
+    h.add_argument("--config")
+    h.add_argument("--no-color", action="store_true")
+    h.set_defaults(func=cmd_humanize)
     return p
 
 
@@ -2272,7 +3007,7 @@ def main(argv=None):
             pass
     parser = build_parser()
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] not in ("audit", "fix", "guard", "badge", "rules", "explain", "verify", "voice", "-h", "--help", "--version"):
+    if argv and argv[0] not in ("audit", "fix", "guard", "badge", "rules", "explain", "verify", "voice", "compare", "humanize", "-h", "--help", "--version"):
         argv = ["audit"] + list(argv)
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
