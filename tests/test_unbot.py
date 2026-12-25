@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
@@ -156,6 +157,18 @@ class TestMasking(unittest.TestCase):
     def test_code_urls_and_suppression_are_ignored(self):
         doc, fs = audit_text(fixture("code-readme.md"))
         self.assertEqual(fs, [], [f["rule"] for f in fs])
+
+    def test_unclosed_brackets_comments_and_tags_are_quick(self):
+        start = time.time()
+        for text in ("[" * 60000, "<!--" * 30000, "![" * 40000):
+            self.assertEqual(len(unbot.mask_markdown(text)), len(text))
+        for text in ("<!--" * 30000, "<script " * 15000, "<pre>" * 20000):
+            self.assertEqual(len(unbot.mask_html(text)), len(text))
+        self.assertLess(time.time() - start, 20)
+
+    def test_comments_and_code_are_masked(self):
+        self.assertEqual(unbot.mask_markdown("a <!-- b --> c <!-- d --> e").split(), ["a", "c", "e"])
+        self.assertEqual(unbot.mask_html("a <SCRIPT>b</script > c <pre>d</pre> e").split(), ["a", "c", "e"])
 
     def test_masked_text_keeps_offsets(self):
         text = fixture("ai-post.md")
