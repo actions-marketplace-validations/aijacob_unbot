@@ -492,6 +492,22 @@ def _mask_regex(buf, text, rx, group=0):
         _mask_span(buf, m.start(group), m.end(group))
 
 
+def _mask_between(buf, text, opening, closing):
+    """Blank everything from each opening to the next closing. An opening that is never closed ends the search,
+    so a page full of them doesn't take forever."""
+    pos = 0
+    while True:
+        a = opening.search(text, pos)
+        b = a and closing.search(text, a.end())
+        if not b:
+            return
+        _mask_span(buf, a.start(), b.end())
+        pos = b.end()
+
+
+_COMMENT = (re.compile(r"<!--"), re.compile(r"-->"))
+
+
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _INDENTED_CODE = re.compile(r"^(?: {4}|\t)")
 _LIST_ITEM = re.compile(r"^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s")
@@ -555,13 +571,13 @@ def mask_markdown(text):
         prev_blank = blank
         i += 1
     cur = "".join(buf)
-    _mask_regex(buf, cur, re.compile(r"<!--.*?-->", re.S))
+    _mask_between(buf, cur, *_COMMENT)
     cur = "".join(buf)
     _mask_regex(buf, cur, re.compile(r"(`+)(?:(?!\1).)+?\1", re.S))
     cur = "".join(buf)
-    _mask_regex(buf, cur, re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)"))  # images
+    _mask_regex(buf, cur, re.compile(r"!\[[^\]\n]{0,1000}\]\([^)\n]{0,2000}\)"))  # images
     cur = "".join(buf)
-    for m in re.finditer(r"\[([^\]\n]+)\](\([^)\n]*\)|\[[^\]\n]*\])", cur):  # links keep their text
+    for m in re.finditer(r"\[([^\]\n]{1,1000})\](\([^)\n]{0,2000}\)|\[[^\]\n]{0,1000}\])", cur):  # links keep their text
         _mask_span(buf, m.start(), m.start() + 1)
         _mask_span(buf, m.end(1), m.end())
     cur = "".join(buf)
@@ -583,10 +599,10 @@ BLOCK_TAGS = r"(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|h[
 
 def mask_html(text):
     buf = list(text)
-    for rx in (r"<!--.*?-->", r"<script\b.*?</script\s*>", r"<style\b.*?</style\s*>", r"<pre\b.*?</pre\s*>",
-               r"<code\b.*?</code\s*>", r"<svg\b.*?</svg\s*>", r"<template\b.*?</template\s*>", r"<head\b.*?</head\s*>"):
+    _mask_between(buf, text, *_COMMENT)
+    for tag in ("script", "style", "pre", "code", "svg", "template", "head"):
         cur = "".join(buf)
-        _mask_regex(buf, cur, re.compile(rx, re.S | re.I))
+        _mask_between(buf, cur, re.compile(r"<%s\b" % tag, re.I), re.compile(r"</%s\s*>" % tag, re.I))
     cur = "".join(buf)
     for m in re.finditer(r"<(/?)" + BLOCK_TAGS + r"\b[^>]*>", cur, re.I):
         n = m.end() - m.start()
