@@ -29,7 +29,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 HOMEPAGE = "https://github.com/aijacob/unbot"
 
 DEFAULT_EXTENSIONS = (".md", ".mdx", ".markdown", ".txt", ".html", ".htm")

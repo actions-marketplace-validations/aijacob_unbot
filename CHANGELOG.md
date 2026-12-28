@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1 (2026-12-28)
+
+Fixed
+
+- The GitHub Action passed with a score of 100 when unbot couldn't run, for example with a broken or missing config file. The step now fails and shows the error. A run that finds no Markdown, HTML or text files still passes with a warning.
+- `unbot fix` could edit code inside nested fences (a triple-backtick line inside a four-backtick block) and indented code blocks. Both are now treated as code.
+- `fix --write` and `humanize` replaced bytes they couldn't read in files that aren't valid UTF-8. They now leave those files alone and print a warning.
+- Front matter is recognised in files that start with a UTF-8 byte order mark.
+- SARIF paths keep their leading dot, so findings in folders such as `.github/` point at the right file.
+- A page with many unclosed brackets, comments or tags could stall an audit.
+
 ## 1.2.0 (2026-12-22)
 
 Text an assistant rewrote to pass every unbot rule still scored 100% AI on ZeroGPT. This release finds out why and adds a way through.
