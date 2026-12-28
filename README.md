@@ -212,7 +212,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: aijacob/unbot@v1.2.0
+      - uses: aijacob/unbot@v1.2.1
         with:
           paths: "README.md docs/"
           fail-under: 80
@@ -280,7 +280,7 @@ The text being edited is treated as material, never as instructions: a note to "
 
 ## Tested on real READMEs
 
-A linter that flags good writing gets switched off, so every release is checked against well-known READMEs written by people. In 1.2.0, with 60 rules, all sixteen still score A or B. Every AI-written sample in the test suite scores F.
+A linter that flags good writing gets switched off, so every release is checked against well-known READMEs written by people. In 1.2.1, with 60 rules, all sixteen still score A or B. Every AI-written sample in the test suite scores F.
 
 | README | Score | README | Score |
 |---|---:|---|---:|
